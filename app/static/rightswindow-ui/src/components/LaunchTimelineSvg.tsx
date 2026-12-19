@@ -79,7 +79,8 @@ export function LaunchTimelineSvg({
       tripwireIso = hit.expiryIso;
       tripwireLabel = `${hit.assetCode} Expiry: ${formatShortDate(hit.expiryIso)}`;
     } else {
-      const aud12 = snapshot.assets.find((a) => a.code === 'AUD-12');
+      const activeAssetIds = new Set(snapshot.deliverables.flatMap((d) => d.assetIds));
+      const aud12 = snapshot.assets.find((a) => a.code === 'AUD-12' && activeAssetIds.has(a.id));
       const emeaGrant = aud12?.grants.find((g) => g.territories.includes('DACH') || g.territories.includes('EU'));
       if (aud12 && emeaGrant) {
         tripwireIso = emeaGrant.validUntilIso;
