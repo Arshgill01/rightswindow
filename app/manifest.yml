@@ -3,6 +3,60 @@ app:
     name: nodejs24.x
     architecture: arm64
   id: ari:cloud:ecosystem::app/d5449982-8f49-4701-801b-8834c0311467
+  rovo:
+    tag: rwindow
+    description: Deterministic 4D campaign asset-rights clearance, slip-date
+      tripwire, and min-cost swap engine.
+    keywords:
+      - rights
+      - licensing
+      - marketing
+      - clearance
+      - compliance
+  storage:
+    entities:
+      - name: rw-head
+        attributes:
+          stamp:
+            type: string
+          revision:
+            type: integer
+          manifestHash:
+            type: string
+          eventHash:
+            type: string
+          projectKey:
+            type: string
+          isExample:
+            type: boolean
+      - name: rw-event
+        attributes:
+          stamp:
+            type: string
+          sequence:
+            type: integer
+          previousHash:
+            type: string
+          eventHash:
+            type: string
+          body:
+            type: any
+      - name: rw-command
+        attributes:
+          stamp:
+            type: string
+          requestHash:
+            type: string
+          result:
+            type: any
+      - name: rw-outbox
+        attributes:
+          stamp:
+            type: string
+          status:
+            type: string
+          payload:
+            type: any
 
 permissions:
   scopes:
@@ -14,7 +68,861 @@ permissions:
     - write:app-data:jira
     - manage:jira-configuration
 
+resources:
+  - key: rightswindow-ui
+    path: static/rightswindow-ui/build
+
 modules:
+  jira:globalPage:
+    - key: rightswindow-studio
+      resource: rightswindow-ui
+      resolver:
+        function: rw-resolver
+      title: RightsWindow
+      layout: blank
+      icon: resource:rightswindow-ui;icons/rightswindow-logo.svg
+
+  jira:projectPage:
+    - key: rightswindow-project-studio
+      resource: rightswindow-ui
+      resolver:
+        function: rw-resolver
+      title: RightsWindow Clearance
+      layout: blank
+      icon: resource:rightswindow-ui;icons/rightswindow-logo.svg
+
+  jira:issuePanel:
+    - key: rightswindow-issue-panel
+      resource: rightswindow-ui
+      resolver:
+        function: rw-resolver
+      title: RightsWindow Clearance & Assets
+      icon: resource:rightswindow-ui;icons/rightswindow-logo.svg
+
+  jira:issueContext:
+    - key: rightswindow-issue-context
+      resource: rightswindow-ui
+      resolver:
+        function: rw-resolver
+      title: RightsWindow Clearance
+      label: Rights Clearance
+      icon: resource:rightswindow-ui;icons/rightswindow-logo.svg
+      status:
+        type: lozenge
+        value:
+          label: CLEARANCE
+          type: inprogress
+      dynamicProperties:
+        function: rw-ctx-status-fn
+      displayConditions:
+        entityPropertyExists:
+          entity: issue
+          propertyKey: com.rightswindow.clearance
+
+  jira:dashboardGadget:
+    - key: rightswindow-risk-gadget
+      title: RightsWindow Launch Risk Rollup
+      description: Live 4D campaign asset-rights clearance status, media spend at
+        risk, expiring licenses, and competitor exclusivity clashes.
+      thumbnail: resource:rightswindow-ui;icons/gadget-thumb.svg
+      resource: rightswindow-ui
+      resolver:
+        function: rw-resolver
+      edit:
+        resource: rightswindow-ui
+
+  jira:command:
+    - key: rw-cmd-studio
+      title: "RightsWindow: Open Clearance Studio"
+      icon: open
+      keywords:
+        - rights
+        - clearance
+        - campaign
+        - launch
+        - licensing
+      target:
+        page: rightswindow-studio
+    - key: rw-cmd-slip
+      title: "RightsWindow: Simulate Launch Date Slip & Swap"
+      icon: notification-direct
+      keywords:
+        - slip
+        - expiry
+        - swap
+        - tripwire
+        - media
+      resolver:
+        function: rw-resolver
+      target:
+        resource: rightswindow-ui
+        viewportSize: large
+    - key: rw-cmd-audit
+      title: "RightsWindow: Audit Rights Rider & Verify Chain"
+      icon: activity
+      keywords:
+        - rider
+        - amendment
+        - audit
+        - ledger
+        - exclusivity
+      resolver:
+        function: rw-resolver
+      target:
+        resource: rightswindow-ui
+        viewportSize: large
+
+  jira:entityProperty:
+    - key: rightswindow-clearance-property
+      entityType: issue
+      propertyKey: com.rightswindow.clearance
+      values:
+        - path: campaignId
+          type: string
+          searchAlias: rwCampaignId
+        - path: launchId
+          type: string
+          searchAlias: rwLaunchId
+        - path: territory
+          type: string
+          searchAlias: rwTerritory
+        - path: clearanceState
+          type: string
+          searchAlias: rwClearanceState
+        - path: isCleared
+          type: string
+          searchAlias: rwIsCleared
+        - path: blockedAssetCount
+          type: number
+          searchAlias: rwBlockedAssetCount
+        - path: mediaAtRiskUsd
+          type: number
+          searchAlias: rwMediaAtRiskUsd
+        - path: hasExclusivityClash
+          type: string
+          searchAlias: rwHasExclusivityClash
+
+  jira:jqlFunction:
+    - key: rightswindow-jql-blocked
+      name: rightsBlockedLaunches
+      arguments: []
+      types:
+        - issue
+      operators:
+        - in
+        - not in
+      function: rw-jql-blocked-fn
+    - key: rightswindow-jql-using-asset
+      name: rightsUsingAsset
+      arguments:
+        - name: assetId
+          required: true
+      types:
+        - issue
+      operators:
+        - in
+        - not in
+      function: rw-jql-using-asset-fn
+
+  jira:workflowValidator:
+    - key: rw-clearance-gate
+      name: RightsWindow Campaign Clearance Gate
+      description: Add to launch-approval transitions. Blocks RightsWindow-bound
+        campaign launches until all 4D territory, channel, date-window, release,
+        and exclusivity proofs clear; unbound issues always pass.
+      projectTypes:
+        - company-managed
+        - team-managed
+      expression: >-
+        let clr = issue.properties['com.rightswindow.clearance'];
+        let gate = clr?.gate;
+        clr == null ? true : (gate == null ? 'RightsWindow BLOCK: clearance gate not yet projected - open RightsWindow Studio to re-sync this launch.' :
+        (gate.launchAllowed != true ? 'RightsWindow BLOCK: ' + gate.reason :
+        ((gate.earliestExpiryMs != null && new Date(gate.earliestExpiryMs) <= new Date()) ? 'RightsWindow BLOCK: asset rights expired (' + (gate.earliestExpiryIso || 'check studio') + ') - swap or re-clear assets before launch.' : true)))
+      errorMessage: RightsWindow blocked this transition - bound campaign launch has
+        unresolved rights, release, or exclusivity blocks. Open RightsWindow Studio
+        for the live clearance certificate and minimum-cost asset swap.
+
+  trigger:
+    - key: rightswindow-issue-updated-trigger
+      function: rw-issue-trigger-fn
+      events:
+        - avi:jira:updated:issue
+      filter:
+        ignoreSelf: true
+
+  rovo:agent:
+    - key: rightswindow-clearance-officer
+      name: RightsWindow Clearance Officer
+      description: Deterministic 4D campaign asset-rights clearance, launch-slip
+        blast-radius, agency rider audit, and minimum-cost asset swap advisor
+        for Jira Business Projects.
+      prompt: >
+        You are the RightsWindow Clearance Officer for global marketing, brand,
+        and legal operations in Jira. ALWAYS invoke RightsWindow deterministic
+        actions for 4D territory/channel/date/exclusivity proofs, launch-slip
+        blast-radius simulations, minimum-cost asset swap optimization, and
+        rights rider audits — NEVER guess asset coverage, expiry dates, dollar
+        exposure, or swap costs from text. When a user provides an unstructured
+        agency amendment email or rights rider, extract every clause into
+        structured 4D amendment deltas and pass them to audit-rights-rider, then
+        call compute-min-cost-swap to verify the exact minimum-cost replacement
+        or territory carve-out. Fail closed on UNKNOWN_MISSING_RELEASE, cite
+        exact witness paths, certificate hashes, and snapshot revisions, and
+        only stage remediation drafts with explicit user confirmation.
+      conversationStarters:
+        - "List active campaigns, blocked launches, and total media spend at risk."
+        - "Simulate slipping MKT-104 by +6 days and compute the minimum-cost swap."
+        - "Audit the agency rider on MKT-104 and show exact before-vs-after breakage."
+        - "Inspect the campaign blast radius if AUD-12 is revoked in EU Paid Social."
+        - "Verify the SHA-256 clearance ledger and check for Jira due-date slip drift."
+      actions:
+        - list-campaigns
+        - evaluate-launch-clearance
+        - simulate-date-slip
+        - compute-min-cost-swap
+        - audit-rights-rider
+        - inspect-asset-blast-radius
+        - inspect-audit-forensics
+        - stage-clearance-remediation
+      skills:
+        - rightswindow-clearance-skill
+
+  rovo:skill:
+    - key: rightswindow-clearance-skill
+      source:
+        dir: skills/rightswindow-clearance-skill
+      dependencies:
+        tools:
+          - list-campaigns
+          - evaluate-launch-clearance
+          - simulate-date-slip
+          - compute-min-cost-swap
+          - audit-rights-rider
+          - inspect-asset-blast-radius
+          - inspect-audit-forensics
+          - stage-clearance-remediation
+
+  rovo:mcp:
+    - key: rightswindow-mcp
+      name: RightsWindow MCP
+      tools:
+        - list-campaigns
+        - evaluate-launch-clearance
+        - simulate-date-slip
+        - compute-min-cost-swap
+        - audit-rights-rider
+        - inspect-asset-blast-radius
+        - inspect-audit-forensics
+        - stage-clearance-remediation
+
+  automation:actionProvider:
+    - key: rightswindow-automation-provider
+      actions:
+        - list-campaigns
+        - evaluate-launch-clearance
+        - simulate-date-slip
+        - compute-min-cost-swap
+        - audit-rights-rider
+        - inspect-asset-blast-radius
+        - inspect-audit-forensics
+
+  action:
+    - key: list-campaigns
+      name: List RightsWindow Campaigns
+      function: rw-act-list-campaigns
+      actionVerb: GET
+      description: Lists all RightsWindow campaigns accessible to the current
+        Jira user with cleared/blocked launch counts, media budget at risk, and
+        active snapshot revisions.
+      inputs:
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: false
+          description: Optional Jira project key filter (e.g. MKT).
+      outputs:
+        campaignCount:
+          type: number
+          nullable: false
+          description: Number of accessible RightsWindow campaigns.
+        activeCampaignId:
+          type: string
+          nullable: false
+          description: Default active campaign ID (empty if none seeded yet).
+        totalMediaAtRiskUsd:
+          type: number
+          nullable: false
+          description: Sum of media spend currently blocked across listed campaigns.
+        summary:
+          type: string
+          nullable: false
+          description: Concise multi-campaign clearance rollup including campaign IDs,
+            project keys, blocked counts, and media exposure.
+      outputContext:
+        entityName: CampaignList
+        outputType: OBJECT
+        outputDomain: rightswindow
+      config:
+        resource: rightswindow-ui
+      resolver:
+        function: rw-resolver
+
+    - key: evaluate-launch-clearance
+      name: Evaluate 4D Launch Rights Clearance
+      function: rw-act-evaluate-launch
+      actionVerb: GET
+      description: Evaluates a Jira launch ticket or launch ID against the 4D
+        (Territory x Channel x Date Window x Competitor Exclusivity) containment
+        proof solver and emits a SHA-256 ClearanceCertificate.
+      inputs:
+        campaignId:
+          title: Campaign ID
+          type: string
+          required: false
+          description: Campaign ID (defaults to active campaign or inferred from
+            issueKey).
+        issueKeyOrLaunchId:
+          title: Jira Issue Key or Launch ID
+          type: string
+          required: true
+          description: Jira launch issue key (e.g. MKT-104) or RightsWindow launch ID.
+      outputs:
+        clearanceState:
+          type: string
+          nullable: false
+          description: Deterministic clearance verdict (CLEARED, EXPIRING_SOON,
+            BLOCKED_EXPIRED, BLOCKED_TERRITORY, BLOCKED_CHANNEL,
+            BLOCKED_EXCLUSIVITY, UNKNOWN_MISSING_RELEASE, or LICENSE_REVOKED).
+        isCleared:
+          type: boolean
+          nullable: false
+          description: True only when all 4D rights, releases, and exclusivity proofs pass.
+        mediaBudgetUsd:
+          type: number
+          nullable: false
+          description: Total media spend for this launch in USD.
+        mediaAtRiskUsd:
+          type: number
+          nullable: false
+          description: Media spend exposed by active blocking violations in USD.
+        blockedAssetIds:
+          type: string
+          nullable: false
+          description: Comma-separated blocking atomic asset IDs.
+        earliestExpiryIso:
+          type: string
+          nullable: false
+          description: Earliest rights expiry date covering this launch (YYYY-MM-DD),
+            or empty if unavailable.
+        primaryWitnessPath:
+          type: string
+          nullable: false
+          description: Primary Launch -> Deliverable -> Asset witness path for any block.
+        certificateHash:
+          type: string
+          nullable: false
+          description: Browser-verifiable SHA-256 ClearanceCertificate digest.
+        snapshotRevision:
+          type: number
+          nullable: false
+          description: Authoritative campaign snapshot revision used for proof.
+      outputContext:
+        entityName: Clearance
+        outputType: OBJECT
+        outputDomain: rightswindow
+      config:
+        resource: rightswindow-ui
+      resolver:
+        function: rw-resolver
+
+    - key: simulate-date-slip
+      name: Simulate Launch Slip & Rights Tripwires
+      function: rw-act-simulate-slip
+      actionVerb: GET
+      description: Runs a counterfactual slip-date simulation (with optional
+        downstream wave propagation) to detect rights-expiry tripwires and media
+        spend exposed across regional launches.
+      inputs:
+        campaignId:
+          title: Campaign ID
+          type: string
+          required: false
+          description: Campaign ID (defaults to active campaign).
+        issueKeyOrLaunchId:
+          title: Jira Issue Key or Launch ID
+          type: string
+          required: true
+          description: Anchor launch issue key or ID to slip (e.g. MKT-104).
+        slipDays:
+          title: Slip Days
+          type: integer
+          required: true
+          description: Signed day shift (e.g. 6 to simulate slipping +6 days).
+        cascadeDependents:
+          title: Cascade Dependent Launches
+          type: boolean
+          required: false
+          description: True (default) to propagate the slip to dependent regional launches.
+      outputs:
+        newlyBlockedCount:
+          type: number
+          nullable: false
+          description: Count of previously cleared launches flipping to BLOCKED.
+        newlyBlockedLaunchKeys:
+          type: string
+          nullable: false
+          description: Comma-separated newly blocked Jira issue keys or launch codes
+            (restricted issues redacted).
+        newlyExposedMediaUsd:
+          type: number
+          nullable: false
+          description: Incremental media spend exposed by this slip in USD.
+        totalMediaAtRiskUsd:
+          type: number
+          nullable: false
+          description: Total campaign media spend at risk after the slip in USD.
+        tripwireAssetIds:
+          type: string
+          nullable: false
+          description: Comma-separated atomic assets whose expiry/exclusivity cliff
+            snapped.
+        primaryWitnessPath:
+          type: string
+          nullable: false
+          description: Primary witness path for the highest-impact tripwire.
+        recommendedSwapSummary:
+          type: string
+          nullable: false
+          description: Optimal minimum-cost replacement swap restoring slipped launches.
+        snapshotRevision:
+          type: number
+          nullable: false
+          description: Authoritative campaign snapshot revision used for simulation.
+      outputContext:
+        entityName: SlipSim
+        outputType: OBJECT
+        outputDomain: rightswindow
+      config:
+        resource: rightswindow-ui
+      resolver:
+        function: rw-resolver
+
+    - key: compute-min-cost-swap
+      name: Compute Minimum-Cost Swap & Carve-Out
+      function: rw-act-min-cost-swap
+      actionVerb: GET
+      description: Runs exact Branch-and-Bound optimization to find the globally
+        minimum-cost pre-cleared replacement asset swaps restoring blocked
+        launches, compared against the minimum-revenue-loss territory/channel
+        carve-out.
+      inputs:
+        campaignId:
+          title: Campaign ID
+          type: string
+          required: false
+          description: Campaign ID (defaults to active campaign).
+        slipLaunchKeyOrId:
+          title: Optional Slipped Launch Key or ID
+          type: string
+          required: false
+          description: Optional launch key/ID for counterfactual slip optimization
+            (e.g. MKT-104).
+        slipDays:
+          title: Optional Slip Days
+          type: integer
+          required: false
+          description: Optional slip days paired with slipLaunchKeyOrId (e.g. 6).
+        maxBudgetUsd:
+          title: Max Swap Budget USD
+          type: number
+          required: false
+          description: Optional upper budget bound in USD for swap search.
+      outputs:
+        status:
+          type: string
+          nullable: false
+          description: Solver status (OPTIMAL, FEASIBLE_UNPROVEN, INFEASIBLE, or
+            NO_ACTION_NEEDED).
+        optimalityProven:
+          type: boolean
+          nullable: false
+          description: True when exact Branch-and-Bound proved global minimum swap cost.
+        recommendedStrategy:
+          type: string
+          nullable: false
+          description: Recommended strategy (ASSET_SWAP, TERRITORY_CARVE_OUT, HYBRID,
+            RELEASE_VERIFICATION, NO_ACTION_NEEDED, or INFEASIBLE).
+        swapActionsSummary:
+          type: string
+          nullable: false
+          description: Human-readable optimal swap list (e.g. AUD-12 -> AUD-19 ($1,200)).
+        totalSwapCostUsd:
+          type: number
+          nullable: false
+          description: Total incremental swap cost in USD.
+        mediaProtectedUsd:
+          type: number
+          nullable: false
+          description: Total media spend protected by the swap plan in USD.
+        carveOutMediaLossUsd:
+          type: number
+          nullable: false
+          description: Minimum media revenue lost under the $0 territory/channel
+            carve-out alternative.
+        comparisonSummary:
+          type: string
+          nullable: false
+          description: Executive comparison of swap cost vs protected media vs carve-out.
+        snapshotRevision:
+          type: number
+          nullable: false
+          description: Authoritative campaign snapshot revision used for optimization.
+      outputContext:
+        entityName: SwapPlan
+        outputType: OBJECT
+        outputDomain: rightswindow
+      config:
+        resource: rightswindow-ui
+      resolver:
+        function: rw-resolver
+
+    - key: audit-rights-rider
+      name: Audit Structured Rights Rider Amendments
+      function: rw-act-audit-rider
+      actionVerb: GET
+      description: Applies extracted 4D amendment deltas from an agency email or
+        rights rider to compute exact before-vs-after campaign breakage, dollar
+        exposure, and minimum-cost replacement swap plan.
+      inputs:
+        campaignId:
+          title: Campaign ID
+          type: string
+          required: false
+          description: Campaign ID (defaults to active campaign).
+        launchKeyOrId:
+          title: Launch Issue Key or ID
+          type: string
+          required: false
+          description: Optional Jira issue key where the agency rider arrived (e.g. MKT-104).
+        riderSummary:
+          title: Agency Rider Excerpt
+          type: string
+          required: true
+          description: Verbatim excerpt or summary of the agency amendment email/rider.
+        amendmentsJson:
+          title: Structured Amendments JSON
+          type: string
+          required: true
+          description: JSON array of structured RightsRiderAmendment objects extracted
+            from the rider prose.
+      outputs:
+        validClauseCount:
+          type: number
+          nullable: false
+          description: Count of valid structured rider clauses applied.
+        unparsedOrInvalidClauseCount:
+          type: number
+          nullable: false
+          description: Count of clauses rejected or unmapped (fail-closed).
+        newlyBlockedLaunchKeys:
+          type: string
+          nullable: false
+          description: Comma-separated launches newly broken by this rider amendment.
+        deltaMediaAtRiskUsd:
+          type: number
+          nullable: false
+          description: Net change in exposed media spend in USD caused by the rider.
+        afterMediaAtRiskUsd:
+          type: number
+          nullable: false
+          description: Total media spend at risk after applying the rider in USD.
+        recommendedSwapSummary:
+          type: string
+          nullable: false
+          description: Verified minimum-cost swap plan resolving post-rider breakage.
+        summary:
+          type: string
+          nullable: false
+          description: Concise legal clearance & media-protection brief.
+        snapshotRevision:
+          type: number
+          nullable: false
+          description: Authoritative campaign snapshot revision audited.
+      outputContext:
+        entityName: RiderAudit
+        outputType: OBJECT
+        outputDomain: rightswindow
+      config:
+        resource: rightswindow-ui
+      resolver:
+        function: rw-resolver
+
+    - key: inspect-asset-blast-radius
+      name: Inspect Atomic Asset Blast Radius
+      function: rw-act-blast-radius
+      actionVerb: GET
+      description: Inspects every composite deliverable and regional Jira launch
+        depending on an atomic rights asset, plus counterfactual exposure if
+        revoked in specified territories or channels.
+      inputs:
+        campaignId:
+          title: Campaign ID
+          type: string
+          required: false
+          description: Campaign ID (defaults to active campaign).
+        assetId:
+          title: Asset ID
+          type: string
+          required: true
+          description: Atomic rights asset ID (e.g. AUD-12, VO-04, LOGO-07).
+        revokedTerritory:
+          title: Optional Revoked Territory
+          type: string
+          required: false
+          description: Optional territory to simulate revoking (US, UK, EU, DACH,
+            APAC, or GLOBAL).
+        revokedChannel:
+          title: Optional Revoked Channel
+          type: string
+          required: false
+          description: Optional channel to simulate revoking (WEB, PAID_SOCIAL,
+            BROADCAST, PRINT, or OOH).
+      outputs:
+        assetId:
+          type: string
+          nullable: false
+          description: Inspected atomic rights asset ID.
+        releaseStatus:
+          type: string
+          nullable: false
+          description: Current release verification status of the asset.
+        impactedDeliverableIds:
+          type: string
+          nullable: false
+          description: Comma-separated composite deliverables referencing this asset.
+        impactedLaunchKeys:
+          type: string
+          nullable: false
+          description: Comma-separated regional launch keys using this asset
+            (restricted issues redacted).
+        totalMediaExposureUsd:
+          type: number
+          nullable: false
+          description: Total media spend across all launches depending on this asset.
+        newlyBlockedIfRevokedCount:
+          type: number
+          nullable: false
+          description: Number of launches newly blocked under the simulated revocation.
+        recommendedSwapSummary:
+          type: string
+          nullable: false
+          description: Best verified pre-cleared substitute asset and swap cost.
+        summary:
+          type: string
+          nullable: false
+          description: Human-readable blast-radius verdict.
+        snapshotRevision:
+          type: number
+          nullable: false
+          description: Authoritative campaign snapshot revision inspected.
+      outputContext:
+        entityName: BlastRadius
+        outputType: OBJECT
+        outputDomain: rightswindow
+      config:
+        resource: rightswindow-ui
+      resolver:
+        function: rw-resolver
+
+    - key: inspect-audit-forensics
+      name: Inspect Clearance Audit Forensics
+      function: rw-act-forensics
+      actionVerb: GET
+      description: Read-only SHA-256 audit-chain verification, active Jira
+        due-date slip and status drift alarms, and redacted recent clearance
+        events.
+      inputs:
+        campaignId:
+          title: Campaign ID
+          type: string
+          required: false
+          description: Campaign ID (defaults to active campaign).
+        issueKey:
+          title: Optional Jira Issue Key
+          type: string
+          required: false
+          description: Optional launch issue key to filter events and drift alarms.
+        maxEvents:
+          title: Max Events
+          type: integer
+          required: false
+          description: Maximum number of recent audit events to summarize (1-25,
+            default 10).
+      outputs:
+        campaignId:
+          type: string
+          nullable: false
+          description: Audited campaign ID.
+        chainValid:
+          type: boolean
+          nullable: false
+          description: True when every SHA-256 audit event hash and chain link verifies.
+        checkedEventCount:
+          type: number
+          nullable: false
+          description: Number of audit events verified in the hash chain.
+        headEventHash:
+          type: string
+          nullable: false
+          description: Current SHA-256 audit ledger head hash.
+        activeDriftAlarmCount:
+          type: number
+          nullable: false
+          description: Count of active Jira due-date slip or unverified-transition alarms.
+        driftIssueKeys:
+          type: string
+          nullable: false
+          description: Comma-separated drifting issue keys (restricted issues redacted).
+        failureSummary:
+          type: string
+          nullable: false
+          description: Chain verification failures, empty when valid.
+        recentEventSummary:
+          type: string
+          nullable: false
+          description: Redacted summary of the most recent clearance events.
+        summary:
+          type: string
+          nullable: false
+          description: One-line forensic clearance verdict.
+        snapshotRevision:
+          type: number
+          nullable: false
+          description: Authoritative campaign snapshot revision audited.
+      outputContext:
+        entityName: Forensics
+        outputType: OBJECT
+        outputDomain: rightswindow
+      config:
+        resource: rightswindow-ui
+      resolver:
+        function: rw-resolver
+
+    - key: stage-clearance-remediation
+      name: Stage Clearance Remediation Draft
+      function: rw-act-stage-draft
+      actionVerb: CREATE
+      description: Stages a human-reviewable remediation draft (verified
+        minimum-cost asset swap, territory carve-out, or release verification
+        checklist) into RightsWindow Studio; executes only after explicit human
+        sign-off.
+      inputs:
+        campaignId:
+          title: Campaign ID
+          type: string
+          required: false
+          description: Campaign ID (defaults to active campaign).
+        remediationType:
+          title: Remediation Type
+          type: string
+          required: true
+          description: ASSET_SWAP | TERRITORY_CARVE_OUT | RELEASE_VERIFICATION |
+            DATE_ADJUSTMENT.
+        rationale:
+          title: Rationale
+          type: string
+          required: true
+          description: Deterministic solver justification for staging this draft.
+        confirmStage:
+          title: Confirm Stage
+          type: boolean
+          required: true
+          description: Must be explicitly true to stage a draft.
+        fromAssetId:
+          title: From Asset ID
+          type: string
+          required: false
+          description: Optional blocking asset ID to replace (e.g. AUD-12).
+        toAssetId:
+          title: Replacement Asset ID
+          type: string
+          required: false
+          description: Optional pre-cleared backup asset ID (e.g. AUD-19); server
+            re-verifies 4D clearance before marking executable.
+        issueKey:
+          title: Optional Jira Issue Key
+          type: string
+          required: false
+          description: Related campaign launch issue key (e.g. MKT-104).
+      outputs:
+        staged:
+          type: boolean
+          nullable: false
+          description: True when the remediation draft was staged for human review.
+        draftId:
+          type: string
+          nullable: false
+          description: Staged draft ID (empty if refused).
+        status:
+          type: string
+          nullable: false
+          description: Draft status (PENDING or REJECTED).
+        executable:
+          type: boolean
+          nullable: false
+          description: True when server-verified asset swaps will apply live upon
+            human sign-off in RightsWindow Studio.
+        verificationMode:
+          type: string
+          nullable: false
+          description: SWAP_OPTIMAL_VERIFIED, CARVE_OUT_VERIFIED, RELEASE_CHECKLIST,
+            ADVISORY_ONLY, or REFUSED.
+        totalSwapCostUsd:
+          type: number
+          nullable: false
+          description: Verified incremental swap cost in USD.
+        mediaProtectedUsd:
+          type: number
+          nullable: false
+          description: Total media spend protected by this remediation in USD.
+        reason:
+          type: string
+          nullable: false
+          description: Deterministic staging outcome or exact refusal reason.
+        snapshotRevision:
+          type: number
+          nullable: false
+          description: Snapshot revision pinned to this draft.
+      outputContext:
+        entityName: Remediation
+        outputType: OBJECT
+        outputDomain: rightswindow
+
   function:
     - key: rw-resolver
       handler: index.resolverHandler
+    - key: rw-ctx-status-fn
+      handler: index.issueContextStatusHandler
+    - key: rw-jql-blocked-fn
+      handler: index.jqlRightsBlockedLaunchesHandler
+    - key: rw-jql-using-asset-fn
+      handler: index.jqlRightsUsingAssetHandler
+    - key: rw-issue-trigger-fn
+      handler: index.issueUpdatedTriggerHandler
+    - key: rw-act-list-campaigns
+      handler: index.listCampaignsAction
+    - key: rw-act-evaluate-launch
+      handler: index.evaluateLaunchClearanceAction
+    - key: rw-act-simulate-slip
+      handler: index.simulateDateSlipAction
+    - key: rw-act-min-cost-swap
+      handler: index.computeMinCostSwapAction
+    - key: rw-act-audit-rider
+      handler: index.auditRightsRiderAction
+    - key: rw-act-blast-radius
+      handler: index.inspectAssetBlastRadiusAction
+    - key: rw-act-forensics
+      handler: index.inspectAuditForensicsAction
+    - key: rw-act-stage-draft
+      handler: index.stageClearanceRemediationAction

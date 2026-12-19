@@ -1,0 +1,31 @@
+{
+  "name": "rightswindow-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "description": "RightsWindow — Deterministic 4D Campaign Asset-Rights Clearance, Launch-Slip Tripwire Simulator & Minimum-Cost Asset Swap Engine for Jira Forge",
+  "engines": {
+    "node": "^22.23.4 || ^24.22.1 || >=26.12.1"
+  },
+  "scripts": {
+    "forge:check": "./scripts/forge-env.sh --check",
+    "forge:whoami": "./scripts/forge-env.sh whoami",
+    "forge:dev-spaces": "./scripts/forge-env.sh developer-spaces list",
+    "forge:site:provision": "./scripts/forge-env.sh site provision",
+    "app:ci": "npm --prefix app ci && npm --prefix app/static/rightswindow-ui ci",
+    "app:install-deps": "npm --prefix app install && npm --prefix app/static/rightswindow-ui install",
+    "ui:build": "npm --prefix app/static/rightswindow-ui run build",
+    "ui:smoke": "node app/tests/ui-smoke.spec.mjs",
+    "app:test": "npm --prefix app run test",
+    "app:typecheck": "npm --prefix app run typecheck",
+    "app:validate:manifest": "node scripts/validate-manifest.mjs",
+    "app:check:bundle": "node scripts/check-bundle.mjs",
+    "app:verify": "npm run ui:build && npm run app:test && npm run app:typecheck && npm run app:validate:manifest && npm run app:check:bundle && npm run ui:smoke",
+    "app:lint": "cd app && ../scripts/forge-env.sh lint",
+    "app:deploy": "cd app && ../scripts/forge-env.sh deploy",
+    "app:deploy:prod": "cd app && ../scripts/forge-env.sh deploy -e production",
+    "app:install": "cd app && ../scripts/forge-env.sh install",
+    "app:tunnel": "cd app && ../scripts/forge-env.sh tunnel",
+    "app:eligibility": "cd app && ../scripts/forge-env.sh eligibility -e development",
+    "app:eligibility:prod": "cd app && ../scripts/forge-env.sh eligibility -e production"
+  }
+}

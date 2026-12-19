@@ -1,5 +1,19 @@
 {
   "name": "rightswindow-forge-app",
   "version": "1.0.0",
-  "private": true
+  "private": true,
+  "description": "RightsWindow — 4D Campaign Asset-Rights Clearance, Launch-Slip Tripwire & Min-Cost Swap Engine for Jira",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node ../scripts/run-app-tests.mjs"
+  },
+  "dependencies": {
+    "@forge/api": "^8.6.1",
+    "@forge/kvs": "^2.1.5",
+    "@forge/resolver": "^2.0.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
 }
