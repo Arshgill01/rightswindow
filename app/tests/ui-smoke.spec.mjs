@@ -119,7 +119,7 @@ async function assertDomVisualAndSecurityInvariants(page, label, expectedTheme) 
     // Check visible non-scrollable interactive buttons & badges for clipped text
     const clippedControls = [];
     for (const btn of document.querySelectorAll('button, .rw-badge, h1, h2')) {
-      if (btn.closest('.rw-matrix-scroll, .rw-table-wrap')) continue;
+      if (btn.closest('.rw-matrix-scroll, .rw-table-wrap, .rw-svg-frame')) continue;
       const rect = btn.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) continue;
       if (rect.right > winInnerW + 2 || rect.left < -2) {
@@ -312,6 +312,17 @@ async function main() {
         await page.waitForSelector(route.selector, { state: 'visible', timeout: 10_000 });
         await assertDomVisualAndSecurityInvariants(page, `${route.name}:${theme}`, theme);
 
+        // Compact surfaces must not inherit min-height: 100vh on #root
+        if (route.name !== 'studio' && route.name !== 'project-studio') {
+          const rootHeight = await page.evaluate(
+            () => document.getElementById('root')?.getBoundingClientRect().height ?? 0,
+          );
+          assert.ok(
+            rootHeight > 0 && rootHeight < 880,
+            `[${route.name}:${theme}] Compact surface #root stretched to ${rootHeight}px (expected < 880px)`,
+          );
+        }
+
         if (theme === 'light' && route.captureLight) {
           const p = await saveCapture(page, captureDir, route.captureLight);
           if (p) savedCaptures.push(p);
@@ -360,6 +371,16 @@ async function main() {
         `responsive-${vp.width}x${vp.height}`,
         'light',
       );
+      if (vp.width === 390) {
+        const mobileSvgWidth = await page.evaluate(() => {
+          const svg = document.querySelector('.rw-timeline-svg');
+          return svg ? svg.getBoundingClientRect().width : 0;
+        });
+        assert.ok(
+          mobileSvgWidth >= 718,
+          `Expected 390w mobile Gantt SVG min-width >= 720px inside horizontal scroll container, got ${mobileSvgWidth}px`,
+        );
+      }
       if (vp.capture) {
         const p = await saveCapture(page, captureDir, vp.capture);
         if (p) savedCaptures.push(p);
@@ -375,11 +396,24 @@ async function main() {
     // 3. Interactive Real-Chrome E2E Proof
     // -----------------------------------------------------------------------
 
-    // 3A. Verify Web Crypto SHA-256 Clearance Certificate on initial load
+    // 3A. Verify Web Crypto SHA-256 Clearance Certificate, Top-Bar MCP button & Above-Fold 4D Matrix on initial load
     await page.waitForFunction(() => {
       const el = document.querySelector('[data-testid="cert-sha256-badge"]');
       return el && el.textContent && el.textContent.includes('Web Crypto SHA-256 Verified');
     });
+    await page.locator('[data-testid="btn-topbar-mcp"]').waitFor({ state: 'visible' });
+    const matrixRows = page.locator('.rw-matrix-grid tbody tr');
+    for (const [idx, label] of [
+      [0, 'US'],
+      [1, 'UK'],
+      [2, 'EU'],
+    ]) {
+      const rowBox = await matrixRows.nth(idx).boundingBox();
+      assert.ok(
+        rowBox && rowBox.y + rowBox.height <= 900,
+        `Expected 4D Matrix row ${label} visible above 900px fold on 1440x900, got box=${JSON.stringify(rowBox)}`,
+      );
+    }
 
     // 3B. Keyboard slip navigation on MKT-104 bar (Shift+ArrowRight -> +6d, Escape -> 0d)
     const mkt104Bar = page.locator('[data-testid="timeline-bar-MKT-104"]');
@@ -421,6 +455,27 @@ async function main() {
 
     // 3D. Compute Min-Cost Swap ($1,200 AUD-12 -> AUD-19 vs $1.4M Carve-Out)
     await page.click('[data-testid="timeline-compute-swap-btn"]');
+    const timelineApplyBtn = page.locator('[data-testid="timeline-apply-swap-btn"]');
+    await timelineApplyBtn.waitFor({ state: 'visible' });
+    const timelineApplyText = await timelineApplyBtn.innerText();
+    assert.ok(
+      timelineApplyText.includes('Apply $1,200 Swap') &&
+        timelineApplyText.includes('Save $1.4M'),
+      `Expected promoted "Apply $1,200 Swap (Save $1.4M)" CTA in timeline banner, got: ${timelineApplyText}`,
+    );
+    const timelineApplyBox = await timelineApplyBtn.boundingBox();
+    assert.ok(
+      timelineApplyBox && timelineApplyBox.y + timelineApplyBox.height < 900,
+      `Expected promoted Apply Swap CTA above 900px fold, got: ${JSON.stringify(timelineApplyBox)}`,
+    );
+    const beat2Class = await page
+      .locator('[data-testid="beat-2-compute-swap"]')
+      .getAttribute('class');
+    assert.ok(
+      beat2Class && beat2Class.includes('rw-beat-btn-active'),
+      `Expected Beat 2 highlighted active after computing swap, got class="${beat2Class}"`,
+    );
+
     const swapComparison = page.locator('[data-testid="swap-decision-comparison"]');
     await swapComparison.waitFor({ state: 'visible' });
     const swapText = await swapComparison.innerText();
@@ -468,6 +523,19 @@ async function main() {
       await page.locator('[data-testid="evidence-clearance-badge"]').innerText(),
       'Cleared for Launch',
     );
+    assert.equal(
+      await page.locator('[data-testid="packet-export-receipt"]').count(),
+      0,
+      'Stale packet export receipt must clear when snapshot revision advances',
+    );
+    const beat1AfterSwapClass = await page
+      .locator('[data-testid="beat-1-slip-germany"]')
+      .getAttribute('class');
+    assert.equal(
+      Boolean(beat1AfterSwapClass && beat1AfterSwapClass.includes('rw-beat-btn-active')),
+      false,
+      'Beat 1 must not stay highlighted active after swap is applied',
+    );
 
     const pMatrixGraph = await saveCapture(
       page,
@@ -488,6 +556,11 @@ async function main() {
     );
     const verifyVoBtn = page.locator('[data-testid="btn-verify-release-VO-04"]');
     await verifyVoBtn.waitFor({ state: 'visible' });
+    assert.equal(
+      await page.locator('[data-testid="evidence-witness-box"]').count(),
+      2,
+      'APAC MKT-102 must deduplicate VO-04 witness cards across channels (1 VO-04 + 1 LOGO-07)',
+    );
 
     const pApacBlocked = await saveCapture(page, captureDir, '19-apac-mkt102-fail-closed.png');
     if (pApacBlocked) savedCaptures.push(pApacBlocked);
@@ -537,10 +610,16 @@ async function main() {
     if (pReplay) savedCaptures.push(pReplay);
     await page.click('[data-testid="timerail-now-btn"]');
 
-    // 3J. 3-Min MCP Verification Console & Live Tool Payload Tester
-    await page.click('[data-testid="btn-more-menu"]');
-    await page.click('[data-testid="menu-mcp-connect"]');
+    // 3J. 3-Min MCP Verification Console & Live Tool Payload Tester (via Top-Bar MCP button)
+    await page.click('[data-testid="btn-topbar-mcp"]');
     await page.waitForSelector('[data-testid="mcp-connect-modal"]');
+    const mcpStep1Text = await page.locator('[data-testid="mcp-step1-admin-path"]').innerText();
+    assert.ok(
+      mcpStep1Text.includes(
+        'Apps → Sites → <your-site> → Connected apps → RightsWindow → Details → Tools → Expose tools to MCP-compatible apps',
+      ) && !mcpStep1Text.includes('AI settings'),
+      `Expected verified per-site Forge MCP tool exposure admin path, got: ${mcpStep1Text}`,
+    );
     await page.click('[data-testid="btn-mcp-verify-consent"]');
     await page.waitForSelector('[data-testid="mcp-consent-verified"]');
     await page.click('[data-testid="mcp-tab-cursor"]');

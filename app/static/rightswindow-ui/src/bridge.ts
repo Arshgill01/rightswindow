@@ -356,7 +356,7 @@ export async function launchRovoOfficer(prompt: string): Promise<'opened_host' |
         await rovo.open({
           type: 'forge',
           agentKey: 'rightswindow-clearance-officer',
-          agentName: 'RightsWindow Clearance Officer',
+          agentName: 'RightsWindow Campaign Advisor',
           prompt,
         });
         return 'opened_host';

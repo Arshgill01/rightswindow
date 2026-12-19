@@ -30,6 +30,7 @@ import { BottomTimeRail } from '../components/BottomTimeRail';
 import { EvidenceSheet } from '../components/EvidenceSheet';
 import {
   IconBrandGrid,
+  IconMcpPlug,
   IconShieldCheck,
   IconSparkRovo,
   IconSwap,
@@ -158,10 +159,10 @@ export function RightsStudio({
     async (campaignId: Id, targetAnchorId: Id, nextDays: number, cascade: boolean) => {
       setAnchorLaunchId(targetAnchorId);
       setSlipDays(nextDays);
+      setSwapPlan(null);
       setRoiBannerText(null);
       if (nextDays === 0) {
         setSlipResult(null);
-        setSwapPlan(null);
         return null;
       }
       setBusyAction('simulate-slip');
@@ -174,9 +175,6 @@ export function RightsStudio({
           includeSwapPreview: true,
         });
         setSlipResult(res);
-        if (res.recommendedSwapPlan) {
-          setSwapPlan(res.recommendedSwapPlan);
-        }
         return res;
       } finally {
         setBusyAction(null);
@@ -267,6 +265,7 @@ export function RightsStudio({
         allowCarveOut: true,
       });
       setSwapPlan(plan);
+      setActiveBeat((prev) => (prev === 1 ? 2 : prev));
     } finally {
       setBusyAction(null);
     }
@@ -312,6 +311,7 @@ export function RightsStudio({
       setSlipDays(0);
       setSlipResult(null);
       setSwapPlan(null);
+      setActiveBeat(null);
 
       const costStr = formatUsdExact(plan.bestSwapPlan.totalSwapCostUsd);
       const savedStr = formatUsd(plan.bestSwapPlan.mediaProtectedUsd);
@@ -402,6 +402,7 @@ export function RightsStudio({
       setLiveView(refreshed);
       await loadLedger(refreshed.snapshot.campaignId);
       setLens('ledger');
+      setActiveBeat(null);
       setStatusMessage('Staged verified remediation draft into Ledger & Assets for human sign-off.');
     } finally {
       setBusyAction(null);
@@ -438,6 +439,7 @@ export function RightsStudio({
       });
       setRevocationResult(res);
       setLens('ledger');
+      setActiveBeat(null);
     } finally {
       setBusyAction(null);
     }
@@ -449,6 +451,7 @@ export function RightsStudio({
       setReplayView(null);
       return;
     }
+    setActiveBeat(null);
     setBusyAction('replay');
     try {
       const frame = await callResolver('getReplayFrame', {
@@ -487,6 +490,7 @@ export function RightsStudio({
       setRiderAuditResult(null);
       setRoiBannerText(null);
       setReplayView(null);
+      setActiveBeat(null);
       await onRefreshBootstrap();
       setStatusMessage('Demo campaign reset to clean baseline snapshot.');
     } finally {
@@ -508,12 +512,15 @@ export function RightsStudio({
   const triggerBeat2ComputeSwap = async () => {
     if (!liveView) return;
     setReplayView(null);
+    setLens('matrix');
     setActiveBeat(2);
     const germany = pickGermanyAnchor(liveView.snapshot.launches);
     setSelectedLaunchId(germany.id);
     if (slipDays === 0) {
       const sim = await runSlipSimulation(liveView.snapshot.campaignId, germany.id, 6, true);
-      if (sim && !sim.recommendedSwapPlan) {
+      if (sim?.recommendedSwapPlan) {
+        setSwapPlan(sim.recommendedSwapPlan);
+      } else {
         await handleComputeSwap({ launchId: germany.id, slipDays: 6 });
       }
     } else {
@@ -539,6 +546,7 @@ export function RightsStudio({
         allowCarveOut: true,
       });
       setSwapPlan(plan);
+      setActiveBeat((prev) => (prev === 1 ? 2 : prev));
     } finally {
       setBusyAction(null);
     }
@@ -623,6 +631,15 @@ export function RightsStudio({
     clearanceSummary.launchEvaluations[selectedLaunch.id] ??
     Object.values(clearanceSummary.launchEvaluations)[0];
 
+  const selectedRiderDelta =
+    lens === 'rider' && riderAuditResult
+      ? riderAuditResult.launchDeltas.find((d) => d.launchId === selectedLaunch.id) ?? null
+      : null;
+  const riderPreviewNote =
+    selectedRiderDelta && selectedRiderDelta.newlyBlocked
+      ? `Counterfactual rider preview breaks ${selectedLaunch.jiraIssueKey || selectedLaunch.launchCode} (${formatClearanceShort(selectedRiderDelta.afterState)} · ${formatUsd(selectedRiderDelta.mediaBudgetUsd)} exposed) if accepted without swap.`
+      : null;
+
   // Top Command Rail Readiness Pill logic (total campaign risk including pre-existing + slip blocks)
   const hasSlipTripwire = Boolean(slipDays !== 0 && (slipResult?.newlyBlockedLaunchIds.length ?? 0) > 0);
   const topRiskUsd = hasSlipTripwire
@@ -683,7 +700,10 @@ export function RightsStudio({
                 aria-selected={lens === key}
                 data-testid={`lens-tab-${key}`}
                 className={`rw-lens-tab${lens === key ? ' rw-lens-tab-active' : ''}`}
-                onClick={() => setLens(key)}
+                onClick={() => {
+                  setLens(key);
+                  setActiveBeat(null);
+                }}
               >
                 {label}
               </button>
@@ -722,6 +742,18 @@ export function RightsStudio({
             <IconSparkRovo size={13} />
             <span>Ask Rovo</span>
           </button>
+
+          {onOpenMcpModal && (
+            <button
+              type="button"
+              className="rw-rail-btn rw-rail-btn-mcp"
+              data-testid="btn-topbar-mcp"
+              onClick={onOpenMcpModal}
+            >
+              <IconMcpPlug size={13} />
+              <span>MCP</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -802,10 +834,10 @@ export function RightsStudio({
           <div className="rw-story-text">
             <span className="rw-story-kicker">Editorial Brief:</span>
             <span>
-              <strong>{snapshot.name}</strong> ({formatUsd(clearanceSummary.totalMediaBudgetUsd)}{' '}
-              across {snapshot.launches.length} regional Jira tickets) — EMEA Paid Social shares{' '}
-              <code>AUD-12</code> expiring Jan 14, while APAC <code>MKT-102</code> is held
-              fail-closed on an unsigned talent release &amp; Automotive exclusivity clash.
+              <strong>{snapshot.name}</strong> ({formatUsd(clearanceSummary.totalMediaBudgetUsd)} ·{' '}
+              {snapshot.launches.length} regional Jira tickets) — EMEA Paid Social shares{' '}
+              <code>AUD-12</code> (expires Jan 14); APAC <code>MKT-102</code> is held fail-closed on
+              unsigned <code>VO-04</code> &amp; Automotive exclusivity.
             </span>
           </div>
           <button
@@ -828,7 +860,7 @@ export function RightsStudio({
           onClick={triggerBeat1SlipGermany}
         >
           <span className="rw-beat-step">1</span>
-          <span className="rw-beat-label">Drag Germany +6d (Trigger $1.4M Tripwire)</span>
+          <span className="rw-beat-label">Drag Germany +6d ($1.4M Tripwire)</span>
         </button>
 
         <button
@@ -848,7 +880,7 @@ export function RightsStudio({
           onClick={triggerBeat3InspectApac}
         >
           <span className="rw-beat-step">3</span>
-          <span className="rw-beat-label">Unblock APAC Launch (Missing VO + Exclusivity)</span>
+          <span className="rw-beat-label">Unblock APAC (VO-04 + Exclusivity)</span>
         </button>
 
         <button
@@ -953,6 +985,9 @@ export function RightsStudio({
                 slipDays={slipDays}
                 cascadeDependents={cascadeDependents}
                 slipResult={slipResult}
+                computedSwapPlan={swapPlan}
+                busy={Boolean(busyAction)}
+                isReplayMode={Boolean(replayView)}
                 onSelectLaunch={(lid) => setSelectedLaunchId(lid)}
                 onSlipChange={(lid, nextDays) =>
                   runSlipSimulation(snapshot.campaignId, lid, nextDays, cascadeDependents)
@@ -964,6 +999,7 @@ export function RightsStudio({
                   }
                 }}
                 onComputeSwap={() => handleComputeSwap()}
+                onApplySwap={handleApplySwap}
               />
 
               <RightsMatrix4D
@@ -989,6 +1025,9 @@ export function RightsStudio({
                 slipDays={slipDays}
                 cascadeDependents={cascadeDependents}
                 slipResult={slipResult}
+                computedSwapPlan={swapPlan}
+                busy={Boolean(busyAction)}
+                isReplayMode={Boolean(replayView)}
                 onSelectLaunch={(lid) => setSelectedLaunchId(lid)}
                 onSlipChange={(lid, nextDays) =>
                   runSlipSimulation(snapshot.campaignId, lid, nextDays, cascadeDependents)
@@ -1000,6 +1039,7 @@ export function RightsStudio({
                   }
                 }}
                 onComputeSwap={() => handleComputeSwap()}
+                onApplySwap={handleApplySwap}
               />
 
               <section className="rw-panel" aria-labelledby="rw-slip-deltas-heading">
@@ -1125,11 +1165,13 @@ export function RightsStudio({
             swapPlan={swapPlan}
             busyAction={busyAction}
             isReplayMode={Boolean(replayView)}
+            riderPreviewNote={riderPreviewNote}
             onComputeSwap={() => handleComputeSwap()}
             onApplySwap={handleApplySwap}
             onRecordRelease={handleRecordRelease}
             onOpenRiderAudit={() => {
               setLens('rider');
+              setActiveBeat(null);
               if (!riderAuditResult) {
                 const riderText =
                   selectedLaunch.seededAgencyRiderText || DEFAULT_AGENCY_RIDER_EMAIL;
