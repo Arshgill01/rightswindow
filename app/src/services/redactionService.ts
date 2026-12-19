@@ -1,8 +1,10 @@
 import type {
+  AssetUsageRecord,
   AuditEventRecord,
   CampaignClearanceSummary,
   CampaignSnapshot,
   DriftAlertSummary,
+  Id,
   LaunchClearanceEvaluation,
   MinCostSwapPlan,
   RevocationSimulationResult,
@@ -21,6 +23,8 @@ export const REDACTION_LABEL = '[Restricted Launch]' as const;
 
 export interface RedactionContext {
   restrictedLaunchIds: Set<string>;
+  /** Deterministic opaque alias (e.g. "restricted-launch-1") for each restricted launch ID. */
+  launchIdAliases: Map<string, string>;
   restrictedIssueKeys: Set<string>;
   restrictedIssueIds: Set<string>;
   tokens: string[];
@@ -65,6 +69,10 @@ export function redactText(text: string, ctx: RedactionContext): string {
   return text.replace(ctx.regex, REDACTION_LABEL);
 }
 
+function aliasLaunchId(launchId: Id, ctx: RedactionContext): Id {
+  return ctx.launchIdAliases.get(launchId) ?? launchId;
+}
+
 /**
  * Builds a fail-closed RedactionContext from a CampaignSnapshot + live `asUser()`
  * Jira status map. Any launch bound to a Jira issue that is NOT confirmed
@@ -75,20 +83,35 @@ export function buildRedactionContext(
   liveJiraIssues: Record<string, JiraIssueLiveStatus>,
 ): RedactionContext {
   const restrictedLaunchIds = new Set<string>();
+  const launchIdAliases = new Map<string, string>();
   const restrictedIssueKeys = new Set<string>();
   const restrictedIssueIds = new Set<string>();
   const tokens: string[] = [];
 
-  for (const launch of snapshot.launches) {
-    if (!launch.jiraIssueKey) continue;
-    const status = liveJiraIssues[launch.jiraIssueKey];
-    const isAccessible = status?.accessible === true;
-    if (isAccessible) continue;
+  const restrictedLaunches = snapshot.launches
+    .filter((launch) => {
+      if (!launch.jiraIssueKey) return false;
+      const status = liveJiraIssues[launch.jiraIssueKey];
+      return status?.accessible !== true;
+    })
+    .sort((a, b) => a.id.localeCompare(b.id));
 
+  let aliasCounter = 1;
+  for (const launch of restrictedLaunches) {
     restrictedLaunchIds.add(launch.id);
-    restrictedIssueKeys.add(launch.jiraIssueKey);
-    tokens.push(launch.jiraIssueKey);
+    // Assign opaque alias whenever launch.id could leak a Jira key (or consistently for all restricted launches)
+    const shouldAliasId =
+      launch.id === launch.jiraIssueKey ||
+      launch.id === launch.launchCode ||
+      /^[A-Z][A-Z0-9_]{1,19}-\d+$/.test(launch.id);
+    if (shouldAliasId) {
+      launchIdAliases.set(launch.id, `restricted-launch-${aliasCounter++}`);
+    }
 
+    if (launch.jiraIssueKey) {
+      restrictedIssueKeys.add(launch.jiraIssueKey);
+      tokens.push(launch.jiraIssueKey);
+    }
     if (launch.jiraIssueId && launch.jiraIssueId.length >= 3) {
       restrictedIssueIds.add(launch.jiraIssueId);
       tokens.push(launch.jiraIssueId);
@@ -106,6 +129,7 @@ export function buildRedactionContext(
 
   return {
     restrictedLaunchIds,
+    launchIdAliases,
     restrictedIssueKeys,
     restrictedIssueIds,
     tokens,
@@ -121,15 +145,30 @@ export function redactSnapshot(
 
   return {
     ...snapshot,
+    description: redactText(snapshot.description, ctx),
+    assets: snapshot.assets.map((a) =>
+      a.notes ? { ...a, notes: redactText(a.notes, ctx) } : a,
+    ),
+    deliverables: snapshot.deliverables.map((d) =>
+      d.notes ? { ...d, notes: redactText(d.notes, ctx) } : d,
+    ),
     launches: snapshot.launches.map((launch) => {
-      if (!ctx.restrictedLaunchIds.has(launch.id)) return launch;
+      const remappedDeps = launch.dependsOnLaunchIds.map((depId) => aliasLaunchId(depId, ctx));
+      if (!ctx.restrictedLaunchIds.has(launch.id)) {
+        return {
+          ...launch,
+          dependsOnLaunchIds: remappedDeps,
+        };
+      }
       return {
         ...launch,
+        id: aliasLaunchId(launch.id, ctx),
         launchCode: REDACTION_LABEL,
         name: REDACTION_LABEL,
         jiraIssueId: undefined,
         jiraIssueKey: REDACTION_LABEL,
         jiraSummary: REDACTION_LABEL,
+        dependsOnLaunchIds: remappedDeps,
         seededAgencyRiderText: launch.seededAgencyRiderText ? REDACTION_LABEL : undefined,
         ownerDisplayName: undefined,
       };
@@ -143,10 +182,10 @@ export function redactLiveJiraIssues(
   ctx: RedactionContext,
 ): Record<string, JiraIssueLiveStatus> {
   const result: Record<string, JiraIssueLiveStatus> = {};
-  const launchIdByIssueKey = new Map<string, string>();
+  const safeKeyByIssueKey = new Map<string, string>();
   for (const launch of snapshot.launches) {
     if (launch.jiraIssueKey) {
-      launchIdByIssueKey.set(launch.jiraIssueKey, launch.id);
+      safeKeyByIssueKey.set(launch.jiraIssueKey, aliasLaunchId(launch.id, ctx));
     }
   }
 
@@ -156,7 +195,7 @@ export function redactLiveJiraIssues(
       continue;
     }
     // Never leak private Jira key or numeric issueId in map keys or fields
-    const safeKey = launchIdByIssueKey.get(key) ?? `restricted-${Object.keys(result).length + 1}`;
+    const safeKey = safeKeyByIssueKey.get(key) ?? `restricted-${Object.keys(result).length + 1}`;
     result[safeKey] = {
       issueId: '',
       issueKey: REDACTION_LABEL,
@@ -175,9 +214,13 @@ function redactViolation(v: RightsViolation, ctx: RedactionContext): RightsViola
   const isRestricted = ctx.restrictedLaunchIds.has(v.launchId);
   return {
     ...v,
+    id: redactText(v.id, ctx),
+    launchId: aliasLaunchId(v.launchId, ctx),
+    deliverableId: aliasLaunchId(v.deliverableId, ctx),
     reason: redactText(v.reason, ctx),
     witness: {
       ...v.witness,
+      launchId: aliasLaunchId(v.witness.launchId, ctx),
       launchCode: isRestricted ? REDACTION_LABEL : redactText(v.witness.launchCode, ctx),
       formattedPath: redactText(v.witness.formattedPath, ctx),
     },
@@ -190,9 +233,11 @@ export function redactLaunchEvaluation(
 ): LaunchClearanceEvaluation {
   if (ctx.restrictedLaunchIds.size === 0) return evaluation;
   const isRestricted = ctx.restrictedLaunchIds.has(evaluation.launchId);
+  const aliasedId = aliasLaunchId(evaluation.launchId, ctx);
 
   return {
     ...evaluation,
+    launchId: aliasedId,
     launchCode: isRestricted ? REDACTION_LABEL : redactText(evaluation.launchCode, ctx),
     jiraIssueKey: isRestricted
       ? REDACTION_LABEL
@@ -203,6 +248,7 @@ export function redactLaunchEvaluation(
     warnings: evaluation.warnings.map((w) => redactViolation(w, ctx)),
     certificate: {
       ...evaluation.certificate,
+      launchId: aliasedId,
       launchCode: isRestricted ? REDACTION_LABEL : redactText(evaluation.certificate.launchCode, ctx),
       jiraIssueKey: isRestricted
         ? REDACTION_LABEL
@@ -226,11 +272,23 @@ export function redactClearanceSummary(
 
   const nextEvals: Record<string, LaunchClearanceEvaluation> = {};
   for (const [launchId, ev] of Object.entries(summary.launchEvaluations)) {
-    nextEvals[launchId] = redactLaunchEvaluation(ev, ctx);
+    const safeId = aliasLaunchId(launchId, ctx);
+    nextEvals[safeId] = redactLaunchEvaluation(ev, ctx);
   }
+
+  const nextUsage: Record<string, AssetUsageRecord> = {};
+  for (const [assetId, rec] of Object.entries(summary.assetUsageIndex)) {
+    nextUsage[assetId] = {
+      ...rec,
+      launchIds: rec.launchIds.map((id) => aliasLaunchId(id, ctx)),
+      blockedLaunchIds: rec.blockedLaunchIds.map((id) => aliasLaunchId(id, ctx)),
+    };
+  }
+
   return {
     ...summary,
     launchEvaluations: nextEvals,
+    assetUsageIndex: nextUsage,
   };
 }
 
@@ -242,9 +300,19 @@ export function redactMinCostSwapPlan(
 
   return {
     ...plan,
+    targetLaunchIds: plan.targetLaunchIds.map((id) => aliasLaunchId(id, ctx)),
+    initialBlockedLaunchIds: plan.initialBlockedLaunchIds.map((id) => aliasLaunchId(id, ctx)),
     comparisonSummary: redactText(plan.comparisonSummary, ctx),
     bestSwapPlan: {
       ...plan.bestSwapPlan,
+      restoredLaunchIds: plan.bestSwapPlan.restoredLaunchIds.map((id) => aliasLaunchId(id, ctx)),
+      remainingBlockedLaunchIds: plan.bestSwapPlan.remainingBlockedLaunchIds.map((id) =>
+        aliasLaunchId(id, ctx),
+      ),
+      swaps: plan.bestSwapPlan.swaps.map((s) => ({
+        ...s,
+        restoredLaunchIds: s.restoredLaunchIds.map((id) => aliasLaunchId(id, ctx)),
+      })),
       summary: redactText(plan.bestSwapPlan.summary, ctx),
     },
     bestCarveOutPlan: {
@@ -252,6 +320,7 @@ export function redactMinCostSwapPlan(
       summary: redactText(plan.bestCarveOutPlan.summary, ctx),
       slices: plan.bestCarveOutPlan.slices.map((s) => ({
         ...s,
+        launchId: aliasLaunchId(s.launchId, ctx),
         launchCode: ctx.restrictedLaunchIds.has(s.launchId)
           ? REDACTION_LABEL
           : redactText(s.launchCode, ctx),
@@ -269,11 +338,17 @@ export function redactSlipSimulation(
 
   return {
     ...sim,
+    anchorLaunchId: aliasLaunchId(sim.anchorLaunchId, ctx),
     anchorLaunchCode: ctx.restrictedLaunchIds.has(sim.anchorLaunchId)
       ? REDACTION_LABEL
       : redactText(sim.anchorLaunchCode, ctx),
+    affectedLaunchIds: sim.affectedLaunchIds.map((id) => aliasLaunchId(id, ctx)),
+    newlyBlockedLaunchIds: sim.newlyBlockedLaunchIds.map((id) => aliasLaunchId(id, ctx)),
+    alreadyBlockedLaunchIds: sim.alreadyBlockedLaunchIds.map((id) => aliasLaunchId(id, ctx)),
+    stillClearedLaunchIds: sim.stillClearedLaunchIds.map((id) => aliasLaunchId(id, ctx)),
     tripwireAssets: sim.tripwireAssets.map((t) => ({
       ...t,
+      triggeredLaunchIds: t.triggeredLaunchIds.map((id) => aliasLaunchId(id, ctx)),
       triggeredLaunchCodes: t.triggeredLaunchCodes.map((code, idx) =>
         ctx.restrictedLaunchIds.has(t.triggeredLaunchIds[idx])
           ? REDACTION_LABEL
@@ -285,6 +360,10 @@ export function redactSlipSimulation(
       const restricted = ctx.restrictedLaunchIds.has(d.launchId);
       return {
         ...d,
+        launchId: aliasLaunchId(d.launchId, ctx),
+        cascadedFromLaunchId: d.cascadedFromLaunchId
+          ? aliasLaunchId(d.cascadedFromLaunchId, ctx)
+          : undefined,
         launchCode: restricted ? REDACTION_LABEL : redactText(d.launchCode, ctx),
         jiraIssueKey: restricted
           ? REDACTION_LABEL
@@ -310,10 +389,16 @@ export function redactRevocationSimulation(
   return {
     ...sim,
     revocationDescription: redactText(sim.revocationDescription, ctx),
+    newlyBlockedLaunchIds: sim.newlyBlockedLaunchIds.map((id) => aliasLaunchId(id, ctx)),
+    totalBlockedLaunchIds: sim.totalBlockedLaunchIds.map((id) => aliasLaunchId(id, ctx)),
     launchDeltas: sim.launchDeltas.map((d) => {
       const restricted = ctx.restrictedLaunchIds.has(d.launchId);
       return {
         ...d,
+        launchId: aliasLaunchId(d.launchId, ctx),
+        cascadedFromLaunchId: d.cascadedFromLaunchId
+          ? aliasLaunchId(d.cascadedFromLaunchId, ctx)
+          : undefined,
         launchCode: restricted ? REDACTION_LABEL : redactText(d.launchCode, ctx),
         jiraIssueKey: restricted
           ? REDACTION_LABEL
@@ -340,8 +425,12 @@ export function redactRiderAuditResult(
     ...audit,
     launchKeyOrId: audit.launchKeyOrId ? redactText(audit.launchKeyOrId, ctx) : undefined,
     riderSourceText: redactText(audit.riderSourceText, ctx),
+    newlyBlockedLaunchIds: audit.newlyBlockedLaunchIds.map((id) => aliasLaunchId(id, ctx)),
+    newlyClearedLaunchIds: audit.newlyClearedLaunchIds.map((id) => aliasLaunchId(id, ctx)),
     clauseFindings: audit.clauseFindings.map((f) => ({
       ...f,
+      impactedLaunchIds: f.impactedLaunchIds.map((id) => aliasLaunchId(id, ctx)),
+      newlyBlockedLaunchIds: f.newlyBlockedLaunchIds.map((id) => aliasLaunchId(id, ctx)),
       clauseText: redactText(f.clauseText, ctx),
       validationError: f.validationError ? redactText(f.validationError, ctx) : undefined,
     })),
@@ -349,6 +438,10 @@ export function redactRiderAuditResult(
       const restricted = ctx.restrictedLaunchIds.has(d.launchId);
       return {
         ...d,
+        launchId: aliasLaunchId(d.launchId, ctx),
+        cascadedFromLaunchId: d.cascadedFromLaunchId
+          ? aliasLaunchId(d.cascadedFromLaunchId, ctx)
+          : undefined,
         launchCode: restricted ? REDACTION_LABEL : redactText(d.launchCode, ctx),
         jiraIssueKey: restricted
           ? REDACTION_LABEL
@@ -376,9 +469,10 @@ export function redactAuditEvents(
     summary: redactText(ev.summary, ctx),
     deltas: ev.deltas.map((d) => ({
       ...d,
-      entityId: ctx.restrictedIssueKeys.has(d.entityId)
-        ? REDACTION_LABEL
-        : redactText(d.entityId, ctx),
+      entityId:
+        ctx.restrictedIssueKeys.has(d.entityId) || ctx.restrictedLaunchIds.has(d.entityId)
+          ? REDACTION_LABEL
+          : redactText(d.entityId, ctx),
       before: d.before !== undefined ? redactText(d.before, ctx) : undefined,
       after: d.after !== undefined ? redactText(d.after, ctx) : undefined,
     })),
@@ -398,6 +492,7 @@ export function redactDriftAlerts(
       ctx.restrictedIssueKeys.has(a.issueKey);
     return {
       ...a,
+      launchId: a.launchId ? aliasLaunchId(a.launchId, ctx) : undefined,
       issueKey: isRestricted ? REDACTION_LABEL : redactText(a.issueKey, ctx),
       launchCode: isRestricted
         ? REDACTION_LABEL
@@ -417,6 +512,11 @@ export function redactStagedDrafts(
 
   return drafts.map((d) => ({
     ...d,
+    targetLaunchIds: d.targetLaunchIds.map((id) => aliasLaunchId(id, ctx)),
+    swaps: d.swaps.map((s) => ({
+      ...s,
+      restoredLaunchIds: s.restoredLaunchIds.map((id) => aliasLaunchId(id, ctx)),
+    })),
     rationale: redactText(d.rationale, ctx),
     issueKey: d.issueKey
       ? ctx.restrictedIssueKeys.has(d.issueKey)
@@ -425,6 +525,7 @@ export function redactStagedDrafts(
       : undefined,
     carveOuts: d.carveOuts.map((c) => ({
       ...c,
+      launchId: aliasLaunchId(c.launchId, ctx),
       launchCode: ctx.restrictedLaunchIds.has(c.launchId)
         ? REDACTION_LABEL
         : redactText(c.launchCode, ctx),

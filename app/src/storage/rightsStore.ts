@@ -46,8 +46,10 @@ export interface StoredAuditEventBody {
   previousHash: string;
   eventHash: string;
   deltas: AuditEventRecord['deltas'];
-  /** Content-addressed KVS manifest hash for instant Time-Travel Replay hydration. */
+  /** Set ONLY when event.snapshotAfter was hashed into eventHash (exact SHA-256 verification). */
   snapshotManifestHash?: string;
+  /** Fallback head manifest hash used purely for Time-Travel Replay when event had no snapshotAfter. */
+  replayFallbackManifestHash?: string;
 }
 
 export interface RwEventEntity {
@@ -173,7 +175,7 @@ interface ChunkedBlobEnvelope {
 }
 
 // ---------------------------------------------------------------------------
-// Driver Abstraction (Forge KVS in prod; InMemoryKvsDriver lives ONLY in tests/)
+// Driver Abstraction (Forge KVS in prod; test-only drivers live under tests/)
 // ---------------------------------------------------------------------------
 
 export interface EntityCondition {
@@ -781,10 +783,10 @@ export class RightsStore {
 
       const eventSets: TransactionSetOp[] = [];
       for (const evt of events) {
-        let frameHash = nextBlob.hash;
+        let exactSnapshotHash: string | undefined;
         if (evt.snapshotAfter) {
           const evtBlob = await this.writeManifestBlob(campaignId, evt.snapshotAfter);
-          frameHash = evtBlob.hash;
+          exactSnapshotHash = evtBlob.hash;
           if (!existingManifestHashes.has(evtBlob.hash)) {
             newlyWrittenBlobs.set(evtBlob.hash, evtBlob.chunkCount);
           }
@@ -805,7 +807,9 @@ export class RightsStore {
             previousHash: evt.previousHash,
             eventHash: evt.eventHash,
             deltas: evt.deltas,
-            snapshotManifestHash: frameHash,
+            ...(exactSnapshotHash
+              ? { snapshotManifestHash: exactSnapshotHash }
+              : { replayFallbackManifestHash: nextBlob.hash }),
           },
         };
         eventSets.push({
@@ -981,6 +985,16 @@ export class RightsStore {
       eventHash: event.eventHash,
     };
 
+    let exactSnapshotHash: string | undefined;
+    const newlyWrittenBlobs = new Map<string, number>();
+    if (event.snapshotAfter) {
+      const evtBlob = await this.writeManifestBlob(campaignId, event.snapshotAfter);
+      exactSnapshotHash = evtBlob.hash;
+      if (!(evtBlob.hash in loaded.meta.manifestBlobs)) {
+        newlyWrittenBlobs.set(evtBlob.hash, evtBlob.chunkCount);
+      }
+    }
+
     const eventEntity: RwEventEntity = {
       stamp: nextStamp,
       sequence: event.sequence,
@@ -997,7 +1011,9 @@ export class RightsStore {
         previousHash: event.previousHash,
         eventHash: event.eventHash,
         deltas: event.deltas,
-        snapshotManifestHash: loaded.head.manifestHash,
+        ...(exactSnapshotHash
+          ? { snapshotManifestHash: exactSnapshotHash }
+          : { replayFallbackManifestHash: loaded.head.manifestHash }),
       },
     };
 
@@ -1023,6 +1039,11 @@ export class RightsStore {
     try {
       await this.driver.transact({ sets: txSets });
     } catch (err) {
+      await Promise.all(
+        Array.from(newlyWrittenBlobs.entries()).map(([hash, chunkCount]) =>
+          this.deleteManifestBlob(campaignId, hash, chunkCount).catch(() => undefined),
+        ),
+      );
       if (isTransactionConflictError(err)) {
         throw new RightsServiceError(
           'STALE_SNAPSHOT',
@@ -1030,6 +1051,11 @@ export class RightsStore {
         );
       }
       throw err;
+    }
+
+    const nextBlobs = { ...loaded.meta.manifestBlobs };
+    for (const [hash, chunkCount] of newlyWrittenBlobs.entries()) {
+      nextBlobs[hash] = chunkCount;
     }
 
     const nextOutboxRing = [...loaded.meta.outboxRing];
@@ -1048,6 +1074,7 @@ export class RightsStore {
     const updatedMeta: CampaignMeta = {
       ...loaded.meta,
       eventCount: Math.max(loaded.meta.eventCount, event.sequence),
+      manifestBlobs: nextBlobs,
       outboxRing: nextOutboxRing,
       updatedAtIso: event.timestampIso,
     };
@@ -1093,7 +1120,11 @@ export class RightsStore {
     const events: AuditEventRecord[] = [];
     for (const rec of records) {
       if (!rec?.body) continue;
-      const { snapshotManifestHash, ...baseEvent } = rec.body;
+      const {
+        snapshotManifestHash,
+        replayFallbackManifestHash: _ignoredFallback,
+        ...baseEvent
+      } = rec.body;
       let snapshotAfter: CampaignSnapshot | undefined;
       if (options?.hydrateSnapshots && snapshotManifestHash) {
         snapshotAfter = await this.loadSnapshotByManifestHash(campaignId, snapshotManifestHash);
@@ -1115,15 +1146,20 @@ export class RightsStore {
       eventEntityKey(campaignId, sequence),
     );
     if (!rec?.body) return undefined;
-    const { snapshotManifestHash, ...baseEvent } = rec.body;
-    const snapshot = snapshotManifestHash
-      ? await this.loadSnapshotByManifestHash(campaignId, snapshotManifestHash)
+    const {
+      snapshotManifestHash,
+      replayFallbackManifestHash,
+      ...baseEvent
+    } = rec.body;
+    const targetHash = snapshotManifestHash ?? replayFallbackManifestHash;
+    const snapshot = targetHash
+      ? await this.loadSnapshotByManifestHash(campaignId, targetHash)
       : undefined;
     if (!snapshot) return undefined;
     return {
       event: {
         ...baseEvent,
-        snapshotAfter: snapshot,
+        ...(snapshotManifestHash ? { snapshotAfter: snapshot } : {}),
       },
       snapshot,
     };

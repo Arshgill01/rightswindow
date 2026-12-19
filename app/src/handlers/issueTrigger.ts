@@ -1,13 +1,15 @@
-import type {
-  AuditEventDelta,
-  AuditEventRecord,
-  CampaignSnapshot,
-  ClearanceState,
-  DriftAlertSummary,
-  Id,
-  LaunchClearanceEvaluation,
-} from '../domain/rightswindow/types';
-import { RightsStore, sha256Hex, canonicalJson } from '../storage/rightsStore';
+import {
+  buildAuditEvent,
+  evaluateLaunchClearance,
+  type AuditEventDelta,
+  type AuditEventRecord,
+  type CampaignSnapshot,
+  type ClearanceState,
+  type DriftAlertSummary,
+  type Id,
+  type LaunchClearanceEvaluation,
+} from '../domain/rightswindow';
+import { RightsStore } from '../storage/rightsStore';
 
 export interface JiraChangelogItem {
   field?: string;
@@ -65,6 +67,7 @@ export interface IssueTriggerDeps {
    * in Phase 2 so eventHash matches verifyAuditChain byte-for-byte).
    */
   buildNextAuditEvent?: (params: {
+    campaignId: Id;
     sequence: number;
     previousHash: string;
     timestampIso: string;
@@ -125,6 +128,7 @@ function extractRelevantChangelogChanges(items: JiraChangelogItem[]): {
 }
 
 function defaultBuildAuditEvent(params: {
+  campaignId: Id;
   sequence: number;
   previousHash: string;
   timestampIso: string;
@@ -135,23 +139,7 @@ function defaultBuildAuditEvent(params: {
   snapshotRevision: number;
   deltas: AuditEventDelta[];
 }): AuditEventRecord {
-  const eventHash = sha256Hex(
-    canonicalJson({
-      sequence: params.sequence,
-      timestampIso: params.timestampIso,
-      actorAccountId: params.actorAccountId,
-      actorDisplayName: params.actorDisplayName,
-      actionType: params.actionType,
-      summary: params.summary,
-      snapshotRevision: params.snapshotRevision,
-      previousHash: params.previousHash,
-      deltas: params.deltas,
-    }),
-  );
-  return {
-    ...params,
-    eventHash,
-  };
+  return buildAuditEvent(params);
 }
 
 /**
@@ -166,6 +154,7 @@ function defaultBuildAuditEvent(params: {
 export function createIssueUpdatedTriggerHandler(deps: IssueTriggerDeps = {}) {
   const store = deps.store ?? new RightsStore();
   const buildEvent = deps.buildNextAuditEvent ?? defaultBuildAuditEvent;
+  const evaluateLaunchFn = deps.evaluateLaunch ?? ((snap: CampaignSnapshot, id: Id) => evaluateLaunchClearance(snap, id));
 
   return async (event: IssueUpdatedTriggerEvent): Promise<IssueTriggerOutcome> => {
     const issueKey = event?.issue?.key?.trim();
@@ -196,9 +185,7 @@ export function createIssueUpdatedTriggerHandler(deps: IssueTriggerDeps = {}) {
       return { ok: true, ignored: true, reason: 'UNBOUND_ISSUE' };
     }
 
-    const evaluation = deps.evaluateLaunch
-      ? deps.evaluateLaunch(loaded.snapshot, launch.id)
-      : undefined;
+    const evaluation = evaluateLaunchFn(loaded.snapshot, launch.id);
 
     const liveDueDate =
       changes.dueDateTo ??
@@ -226,14 +213,14 @@ export function createIssueUpdatedTriggerHandler(deps: IssueTriggerDeps = {}) {
     ) {
       // Check counterfactual clearance if the due date moved later than windowEndIso
       let projectedEval = evaluation;
-      if (deps.evaluateLaunch && liveDueDate > launch.windowEndIso) {
+      if (liveDueDate > launch.windowEndIso) {
         const shiftedSnapshot: CampaignSnapshot = {
           ...loaded.snapshot,
           launches: loaded.snapshot.launches.map((l) =>
             l.id === launch.id ? { ...l, windowEndIso: liveDueDate } : l,
           ),
         };
-        projectedEval = deps.evaluateLaunch(shiftedSnapshot, launch.id);
+        projectedEval = evaluateLaunchFn(shiftedSnapshot, launch.id);
       }
 
       driftKind = 'DUE_DATE_SLIP';
@@ -295,6 +282,7 @@ export function createIssueUpdatedTriggerHandler(deps: IssueTriggerDeps = {}) {
     const nowIso = new Date().toISOString();
     const nextSequence = loaded.meta.eventCount + 1;
     const auditEvent = buildEvent({
+      campaignId: binding.campaignId,
       sequence: nextSequence,
       previousHash: loaded.head.eventHash,
       timestampIso: nowIso,
