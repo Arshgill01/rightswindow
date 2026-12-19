@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Forge local state & build artifacts
+.forge/
+app/static/*/build/
+app/static/*/dist/
+app/dist/
+dist/
+build/
+
+# Environment & secrets (never commit Atlassian API tokens or site secrets)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+
+# Logs & caches
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.cache/
+.turbo/
+research-logs/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/

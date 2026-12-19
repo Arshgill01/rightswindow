@@ -1,0 +1,20 @@
+app:
+  runtime:
+    name: nodejs24.x
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/d5449982-8f49-4701-801b-8834c0311467
+
+permissions:
+  scopes:
+    - read:jira-user
+    - read:jira-work
+    - write:jira-work
+    - storage:app
+    - read:app-data:jira
+    - write:app-data:jira
+    - manage:jira-configuration
+
+modules:
+  function:
+    - key: rw-resolver
+      handler: index.resolverHandler
