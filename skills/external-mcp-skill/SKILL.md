@@ -17,8 +17,8 @@ RightsWindow exposes all **8 deterministic 4D rights-clearance tools** over Atla
 
 ### Step 1 — Enable Forge MCP in Atlassian Admin (Org Admin Once)
 1. Open **`https://admin.atlassian.com`** and select your organization.
-2. Navigate to **Settings** -> **Atlassian Rovo MCP Server** (or **Apps -> MCP servers / Forge MCP apps**).
-3. Locate **RightsWindow MCP** (`d5449982-8f49-4701-801b-8834c0311467`) and toggle access **ON** for your Jira Cloud site.
+2. Navigate to **`admin.atlassian.com` → Apps → Sites → `<your-site>` → Connected apps → RightsWindow (`d5449982-8f49-4701-801b-8834c0311467`) → Details → Tools → Expose tools to MCP-compatible apps**.
+3. Toggle **Expose tools to MCP-compatible apps** **ON** for your Jira Cloud site so RightsWindow's 8 tools appear in the OAuth 2.1 site picker.
 
 ### Step 2 — Prime Jira User OAuth Consent (Each User Once)
 Before your first external MCP tool call, open **RightsWindow Studio** inside Jira (`Apps -> RightsWindow`) or click **Check / Prime User Consent** inside the Studio's **MCP Connect** modal (`primeUserConsent`).

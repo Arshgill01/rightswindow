@@ -21,6 +21,8 @@ app:
             type: string
           revision:
             type: integer
+          eventCount:
+            type: integer
           manifestHash:
             type: string
           eventHash:
@@ -237,7 +239,7 @@ modules:
         let clr = issue.properties['com.rightswindow.clearance'];
         let gate = clr?.gate;
         clr == null ? true : (gate == null ? 'RightsWindow BLOCK: clearance gate not yet projected - open RightsWindow Studio to re-sync this launch.' :
-        (gate.launchAllowed != true ? 'RightsWindow BLOCK: ' + gate.reason :
+        (gate.launchAllowed != true ? 'RightsWindow BLOCK: ' + (gate.reason || 'open RightsWindow Studio') :
         ((gate.earliestExpiryMs != null && new Date(gate.earliestExpiryMs) <= new Date()) ? 'RightsWindow BLOCK: asset rights expired (' + (gate.earliestExpiryIso || 'check studio') + ') - swap or re-clear assets before launch.' : true)))
       errorMessage: RightsWindow blocked this transition - bound campaign launch has
         unresolved rights, release, or exclusivity blocks. Open RightsWindow Studio

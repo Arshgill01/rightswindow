@@ -1,17 +1,19 @@
-import type {
-  AssetUsageRecord,
-  AuditEventRecord,
-  CampaignClearanceSummary,
-  CampaignSnapshot,
-  DriftAlertSummary,
-  Id,
-  LaunchClearanceEvaluation,
-  MinCostSwapPlan,
-  RevocationSimulationResult,
-  RightsRiderAuditResult,
-  RightsViolation,
-  SlipSimulationResult,
-  StagedRemediationDraft,
+import {
+  CHANNELS,
+  TERRITORIES,
+  type AssetUsageRecord,
+  type AuditEventRecord,
+  type CampaignClearanceSummary,
+  type CampaignSnapshot,
+  type DriftAlertSummary,
+  type Id,
+  type LaunchClearanceEvaluation,
+  type MinCostSwapPlan,
+  type RevocationSimulationResult,
+  type RightsRiderAuditResult,
+  type RightsViolation,
+  type SlipSimulationResult,
+  type StagedRemediationDraft,
 } from '../domain/rightswindow/types';
 import type {
   CampaignViewPayload,
@@ -20,6 +22,36 @@ import type {
 } from '../handlers/resolverContract';
 
 export const REDACTION_LABEL = '[Restricted Launch]' as const;
+
+/**
+ * Standard domain enum labels excluded from global free-text regex scrubbing so
+ * a short restricted launchCode (e.g. "EU", "US", "UK") never corrupts public
+ * territory/channel labels in other launches while structural fields still redact.
+ */
+const RESERVED_DOMAIN_ENUM_TOKENS = new Set<string>([
+  ...TERRITORIES,
+  ...CHANNELS,
+  'CLEARED',
+  'BLOCKED',
+  'UNSIGNED',
+  'REVOKED',
+]);
+
+function redactLeadingLaunchCodePath(
+  pathText: string,
+  launchCode: string | undefined,
+  isRestricted: boolean,
+  ctx: RedactionContext,
+): string {
+  const scrubbedPrefix =
+    isRestricted && launchCode
+      ? pathText.replace(
+          new RegExp(`^${escapeRegex(launchCode)}(?=\\s*(?:→|->))`),
+          REDACTION_LABEL,
+        )
+      : pathText;
+  return redactText(scrubbedPrefix, ctx);
+}
 
 export interface RedactionContext {
   restrictedLaunchIds: Set<string>;
@@ -122,7 +154,11 @@ export function buildRedactionContext(
     if (launch.name && launch.name.trim().length >= 3) {
       tokens.push(launch.name.trim());
     }
-    if (launch.launchCode && launch.launchCode.trim().length >= 2) {
+    if (
+      launch.launchCode &&
+      launch.launchCode.trim().length >= 2 &&
+      !RESERVED_DOMAIN_ENUM_TOKENS.has(launch.launchCode.trim().toUpperCase())
+    ) {
       tokens.push(launch.launchCode.trim());
     }
   }
@@ -212,17 +248,27 @@ export function redactLiveJiraIssues(
 
 function redactViolation(v: RightsViolation, ctx: RedactionContext): RightsViolation {
   const isRestricted = ctx.restrictedLaunchIds.has(v.launchId);
+  const aliasedLaunchId = aliasLaunchId(v.launchId, ctx);
+  const safeIdPrefix =
+    isRestricted && v.id.startsWith(`${v.launchId}:`)
+      ? `${aliasedLaunchId}:${v.id.slice(v.launchId.length + 1)}`
+      : v.id;
   return {
     ...v,
-    id: redactText(v.id, ctx),
-    launchId: aliasLaunchId(v.launchId, ctx),
+    id: redactText(safeIdPrefix, ctx),
+    launchId: aliasedLaunchId,
     deliverableId: aliasLaunchId(v.deliverableId, ctx),
     reason: redactText(v.reason, ctx),
     witness: {
       ...v.witness,
       launchId: aliasLaunchId(v.witness.launchId, ctx),
       launchCode: isRestricted ? REDACTION_LABEL : redactText(v.witness.launchCode, ctx),
-      formattedPath: redactText(v.witness.formattedPath, ctx),
+      formattedPath: redactLeadingLaunchCodePath(
+        v.witness.formattedPath,
+        v.witness.launchCode,
+        isRestricted,
+        ctx,
+      ),
     },
   };
 }
@@ -234,6 +280,19 @@ export function redactLaunchEvaluation(
   if (ctx.restrictedLaunchIds.size === 0) return evaluation;
   const isRestricted = ctx.restrictedLaunchIds.has(evaluation.launchId);
   const aliasedId = aliasLaunchId(evaluation.launchId, ctx);
+
+  let canonicalPayload = evaluation.certificate.canonicalPayload;
+  if (isRestricted) {
+    canonicalPayload = canonicalPayload
+      .replace(`"launchId":${JSON.stringify(evaluation.launchId)}`, `"launchId":${JSON.stringify(aliasedId)}`)
+      .replace(`"launchCode":${JSON.stringify(evaluation.launchCode)}`, `"launchCode":${JSON.stringify(REDACTION_LABEL)}`);
+    if (evaluation.certificate.jiraIssueKey) {
+      canonicalPayload = canonicalPayload.replace(
+        `"jiraIssueKey":${JSON.stringify(evaluation.certificate.jiraIssueKey)}`,
+        `"jiraIssueKey":${JSON.stringify(REDACTION_LABEL)}`,
+      );
+    }
+  }
 
   return {
     ...evaluation,
@@ -255,7 +314,7 @@ export function redactLaunchEvaluation(
         : evaluation.certificate.jiraIssueKey
           ? redactText(evaluation.certificate.jiraIssueKey, ctx)
           : undefined,
-      canonicalPayload: redactText(evaluation.certificate.canonicalPayload, ctx),
+      canonicalPayload: redactText(canonicalPayload, ctx),
     },
     workflowGate: {
       ...evaluation.workflowGate,
@@ -370,7 +429,12 @@ export function redactSlipSimulation(
           : d.jiraIssueKey
             ? redactText(d.jiraIssueKey, ctx)
             : undefined,
-        primaryWitnessPath: redactText(d.primaryWitnessPath, ctx),
+        primaryWitnessPath: redactLeadingLaunchCodePath(
+          d.primaryWitnessPath,
+          d.launchCode,
+          restricted,
+          ctx,
+        ),
       };
     }),
     recommendedSwapPlan: sim.recommendedSwapPlan
@@ -405,7 +469,12 @@ export function redactRevocationSimulation(
           : d.jiraIssueKey
             ? redactText(d.jiraIssueKey, ctx)
             : undefined,
-        primaryWitnessPath: redactText(d.primaryWitnessPath, ctx),
+        primaryWitnessPath: redactLeadingLaunchCodePath(
+          d.primaryWitnessPath,
+          d.launchCode,
+          restricted,
+          ctx,
+        ),
       };
     }),
     recommendedSwapPlan: sim.recommendedSwapPlan
@@ -448,7 +517,12 @@ export function redactRiderAuditResult(
           : d.jiraIssueKey
             ? redactText(d.jiraIssueKey, ctx)
             : undefined,
-        primaryWitnessPath: redactText(d.primaryWitnessPath, ctx),
+        primaryWitnessPath: redactLeadingLaunchCodePath(
+          d.primaryWitnessPath,
+          d.launchCode,
+          restricted,
+          ctx,
+        ),
       };
     }),
     recommendedSwapPlan: audit.recommendedSwapPlan

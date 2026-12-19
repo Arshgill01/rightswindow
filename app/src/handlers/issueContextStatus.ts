@@ -1,4 +1,5 @@
 import type { ClearanceState } from '../domain/rightswindow/types';
+import { isNeedsAuthenticationError } from '../services/authErrors';
 import {
   type ClearanceIssuePropertyPayload,
   JiraAdapter,
@@ -137,7 +138,8 @@ export function createIssueContextStatusHandler(
     try {
       const prop = await jira.readClearanceProperty(issueKey);
       return resolveIssueContextLozenge(prop, nowProvider());
-    } catch {
+    } catch (err) {
+      if (isNeedsAuthenticationError(err)) throw err;
       // Fail-closed: never display CLEARED when property read fails or is 403
       return resolveIssueContextLozenge(null, nowProvider());
     }

@@ -1,6 +1,7 @@
 import {
   buildAuditEvent,
   evaluateLaunchClearance,
+  GENESIS_PREVIOUS_HASH,
   type AuditEventDelta,
   type AuditEventRecord,
   type CampaignSnapshot,
@@ -280,11 +281,15 @@ export function createIssueUpdatedTriggerHandler(deps: IssueTriggerDeps = {}) {
     }
 
     const nowIso = new Date().toISOString();
-    const nextSequence = loaded.meta.eventCount + 1;
+    const prevCount =
+      typeof loaded.head.eventCount === 'number'
+        ? loaded.head.eventCount
+        : loaded.meta.eventCount;
+    const nextSequence = prevCount + 1;
     const auditEvent = buildEvent({
       campaignId: binding.campaignId,
       sequence: nextSequence,
-      previousHash: loaded.head.eventHash,
+      previousHash: prevCount > 0 && loaded.head.eventHash ? loaded.head.eventHash : GENESIS_PREVIOUS_HASH,
       timestampIso: nowIso,
       actorAccountId: 'system:jira-trigger',
       actorDisplayName: 'Jira Drift Monitor',

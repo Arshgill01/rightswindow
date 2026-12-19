@@ -4,7 +4,7 @@ description: Deterministic 4D campaign asset-rights clearance proofs (Territory 
 allowed-tools: list-campaigns evaluate-launch-clearance simulate-date-slip compute-min-cost-swap audit-rights-rider inspect-asset-blast-radius inspect-audit-forensics stage-clearance-remediation
 ---
 
-# RightsWindow Clearance Officer Skill
+# RightsWindow Campaign Advisor Skill
 
 Use this skill whenever a marketing, brand, agency, or legal ops user asks about campaign launch clearance, talent/audio/logo rights windows, launch date slip risk, agency amendment riders, minimum-cost asset swaps, territory carve-outs, or SHA-256 clearance audit trails in Jira.
 

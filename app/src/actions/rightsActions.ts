@@ -12,6 +12,7 @@ import type { McpToolKey } from '../handlers/resolverContract';
 import { isNeedsAuthenticationError } from '../services/authErrors';
 import {
   buildRedactionContext,
+  escapeRegex,
   redactAuditEvents,
   redactDriftAlerts,
   REDACTION_LABEL,
@@ -434,6 +435,37 @@ export function createRightsActions(service: RightsCommandService): RightsAction
       const asset = loaded.snapshot.assets.find((a) => a.id === assetId || a.code === assetId);
       if (!asset) return emptyRes(assetId);
 
+      if (
+        inputs.revokedTerritory !== undefined &&
+        inputs.revokedTerritory !== null &&
+        inputs.revokedTerritory !== ''
+      ) {
+        if (
+          typeof inputs.revokedTerritory !== 'string' ||
+          !isTerritory(inputs.revokedTerritory.trim().toUpperCase())
+        ) {
+          return emptyRes(
+            asset.id,
+            `Fail-closed: invalid revokedTerritory "${String(inputs.revokedTerritory)}". Allowed values: US, UK, EU, DACH, APAC, GLOBAL.`,
+          );
+        }
+      }
+      if (
+        inputs.revokedChannel !== undefined &&
+        inputs.revokedChannel !== null &&
+        inputs.revokedChannel !== ''
+      ) {
+        if (
+          typeof inputs.revokedChannel !== 'string' ||
+          !isChannel(inputs.revokedChannel.trim().toUpperCase())
+        ) {
+          return emptyRes(
+            asset.id,
+            `Fail-closed: invalid revokedChannel "${String(inputs.revokedChannel)}". Allowed values: WEB, PAID_SOCIAL, BROADCAST, PRINT, OOH.`,
+          );
+        }
+      }
+
       const rawTerritory = asOptionalString(inputs.revokedTerritory)?.toUpperCase();
       const rawChannel = asOptionalString(inputs.revokedChannel)?.toUpperCase();
       const revokedTerritories: Territory[] | undefined =
@@ -493,7 +525,7 @@ export function createRightsActions(service: RightsCommandService): RightsAction
   const inspectAuditForensicsAction = async (raw?: unknown) => {
     const opaqueDenied = {
       campaignId: '',
-      chainValid: true,
+      chainValid: false,
       checkedEventCount: 0,
       headEventHash: '',
       activeDriftAlarmCount: 0,
@@ -558,12 +590,21 @@ export function createRightsActions(service: RightsCommandService): RightsAction
           )
         : redactedDrifts;
 
+      const issueKeyBoundaryRe = issueKeyFilter
+        ? new RegExp(`(?<![A-Za-z0-9_-])${escapeRegex(issueKeyFilter)}(?![A-Za-z0-9_-])`)
+        : null;
+
       const scopedEvents = (
-        issueKeyFilter
+        issueKeyFilter && issueKeyBoundaryRe
           ? redactedEvents.filter(
               (e) =>
-                e.summary.includes(issueKeyFilter) ||
-                e.deltas.some((d) => d.entityId === issueKeyFilter),
+                issueKeyBoundaryRe.test(e.summary) ||
+                e.deltas.some(
+                  (d) =>
+                    d.entityId === issueKeyFilter ||
+                    (typeof d.after === 'string' && issueKeyBoundaryRe.test(d.after)) ||
+                    (typeof d.before === 'string' && issueKeyBoundaryRe.test(d.before)),
+                ),
             )
           : redactedEvents
       ).slice(-maxEvents);

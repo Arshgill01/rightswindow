@@ -5,6 +5,7 @@ import {
   applyAssetSwapsToSnapshot,
   applyDateSlipToSnapshot,
   auditRightsRider as runAuditRightsRider,
+  buildAuditEvent,
   cloneCampaignSnapshot,
   compareIsoDates,
   computeMinCostSwap as runComputeMinCostSwap,
@@ -13,6 +14,9 @@ import {
   diffDaysIso,
   evaluateCampaignClearance,
   evaluateLaunchClearance,
+  GENESIS_PREVIOUS_HASH,
+  isChannel,
+  isTerritory,
   isValidIsoDate,
   simulateDateSlip as runSimulateDateSlip,
   simulateRevocation as runSimulateRevocation,
@@ -20,6 +24,7 @@ import {
   type AssetSwapSpec,
   type AuditEventDelta,
   type AuditEventRecord,
+  type BuildAuditEventParams,
   type CampaignClearanceSummary,
   type CampaignLaunch,
   type CampaignSnapshot,
@@ -106,6 +111,18 @@ export type McpToolExecutor = (
 
 const OPAQUE_LAUNCH_NOT_FOUND = 'Launch not found or access denied.';
 const OPAQUE_ISSUE_NOT_FOUND = 'Issue not found or access denied.';
+const FORBIDDEN_PROTO_KEYS = new Set<string>([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+  '__defineGetter__',
+  '__defineSetter__',
+  '__lookupGetter__',
+  '__lookupSetter__',
+]);
 
 function collectBoundIssueKeys(snapshot: CampaignSnapshot): string[] {
   const keys = new Set<string>();
@@ -157,8 +174,8 @@ function buildJqlProjection(
 
 function escapeCsvCell(value: unknown): string {
   const raw = String(value ?? '');
-  // Neutralize spreadsheet formula injection characters (=, +, -, @)
-  const safe = /^[=+\-@]/.test(raw) ? `'${raw}` : raw;
+  // Neutralize spreadsheet formula injection including leading whitespace, tab, CR, or LF prefixes
+  const safe = /^(?:[\t\r\n=+\-@]|\s+[=+\-@])/.test(raw) ? `'${raw}` : raw;
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
@@ -194,23 +211,169 @@ export class RightsCommandService {
     return loaded;
   }
 
+  private requireCommandMetadata(
+    commandId: unknown,
+    expectedStamp: unknown,
+  ): { commandId: string; expectedStamp: string } {
+    if (
+      typeof commandId !== 'string' ||
+      !commandId.trim() ||
+      typeof expectedStamp !== 'string' ||
+      !expectedStamp.trim()
+    ) {
+      throw new RightsServiceError(
+        'VALIDATION_ERROR',
+        'commandId and expectedStamp are required non-empty strings for mutating commands.',
+      );
+    }
+    return {
+      commandId: commandId.trim(),
+      expectedStamp: expectedStamp.trim(),
+    };
+  }
+
+  private buildNextAuditEventFromHead(
+    loaded: LoadedCampaignRecord,
+    params: Omit<BuildAuditEventParams, 'campaignId' | 'sequence' | 'previousHash'>,
+  ): AuditEventRecord {
+    const prevCount =
+      typeof loaded.head.eventCount === 'number'
+        ? loaded.head.eventCount
+        : loaded.meta.eventCount;
+    const sequence = prevCount + 1;
+    const previousHash =
+      prevCount > 0 && loaded.head.eventHash
+        ? loaded.head.eventHash
+        : GENESIS_PREVIOUS_HASH;
+    return buildAuditEvent({
+      ...params,
+      campaignId: loaded.snapshot.campaignId,
+      sequence,
+      previousHash,
+    });
+  }
+
+  private async filterAccessibleLaunchIds(
+    snapshot: CampaignSnapshot,
+    rawIds: readonly string[],
+    preloadedLiveIssues: Record<string, JiraIssueLiveStatus>,
+  ): Promise<Id[]> {
+    const resolved: Id[] = [];
+    const seen = new Set<Id>();
+    for (const rawId of rawIds) {
+      if (typeof rawId !== 'string' || !rawId.trim()) continue;
+      try {
+        const { launch } = await this.resolveAccessibleLaunch(
+          snapshot,
+          rawId,
+          preloadedLiveIssues,
+        );
+        if (!seen.has(launch.id)) {
+          seen.add(launch.id);
+          resolved.push(launch.id);
+        }
+      } catch (err) {
+        if (isNeedsAuthenticationError(err)) throw err;
+        // Treat restricted (403) and nonexistent launch IDs identically
+      }
+    }
+    return resolved;
+  }
+
   async resolveDefaultCampaignId(
     requestedCampaignId?: Id,
     issueKeyOrLaunchId?: string,
     projectKey?: string,
   ): Promise<Id | undefined> {
-    if (requestedCampaignId) return requestedCampaignId;
+    const index = await this.store.listCampaignIndex();
+
+    if (requestedCampaignId) {
+      const needle = requestedCampaignId.trim();
+      if (!needle) return undefined;
+
+      // 1. Exact ID match
+      const exact = index.find((c) => c.campaignId === needle);
+      if (exact) return exact.campaignId;
+
+      const lower = needle.toLowerCase();
+      // 2. Case-insensitive exact match on campaignId, presetId, projectKey, or campaign name
+      const ciIdOrName = index.find(
+        (c) =>
+          c.campaignId.toLowerCase() === lower ||
+          (c.presetId && c.presetId.toLowerCase() === lower) ||
+          c.name.toLowerCase() === lower,
+      );
+      if (ciIdOrName) return ciIdOrName.campaignId;
+
+      const byProjectMatches = index.filter((c) => c.projectKey.toLowerCase() === lower);
+      if (byProjectMatches.length === 1) {
+        return byProjectMatches[0].campaignId;
+      }
+      if (byProjectMatches.length > 1) {
+        const heroInProject = byProjectMatches.find(
+          (c) => c.campaignId === 'q1-global-launch' || c.presetId === 'q1-global-launch',
+        );
+        return heroInProject?.campaignId ?? byProjectMatches[0].campaignId;
+      }
+
+      // 3. Unambiguous prefix / normalized-slug / friendly-name match (fail closed if 0 or ambiguous)
+      if (lower.length >= 2) {
+        const prefixMatches = index.filter(
+          (c) =>
+            c.campaignId.toLowerCase().startsWith(lower) ||
+            (c.presetId && c.presetId.toLowerCase().startsWith(lower)) ||
+            c.name.toLowerCase().startsWith(lower),
+        );
+        if (prefixMatches.length === 1) {
+          return prefixMatches[0].campaignId;
+        }
+
+        const slugNeedle = lower.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+        if (slugNeedle.length >= 2) {
+          const slugMatches = index.filter(
+            (c) =>
+              c.campaignId.toLowerCase() === slugNeedle ||
+              c.campaignId.toLowerCase().startsWith(slugNeedle) ||
+              (c.presetId &&
+                (c.presetId.toLowerCase() === slugNeedle ||
+                  c.presetId.toLowerCase().startsWith(slugNeedle))) ||
+              c.name
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, '-')
+                .replace(/^-|-$/g, '')
+                .includes(slugNeedle),
+          );
+          if (slugMatches.length === 1) {
+            return slugMatches[0].campaignId;
+          }
+        }
+
+        const containsMatches = index.filter(
+          (c) =>
+            c.name.toLowerCase().includes(lower) ||
+            c.campaignId.toLowerCase().includes(lower),
+        );
+        if (containsMatches.length === 1) {
+          return containsMatches[0].campaignId;
+        }
+      }
+
+      // Fallback exact head lookup in case a campaign exists outside index, else fail closed
+      const directHead = await this.store.getHead(needle);
+      return directHead ? needle : undefined;
+    }
 
     if (issueKeyOrLaunchId) {
       const binding = await this.store.lookupIssueBinding(issueKeyOrLaunchId);
       if (binding) return binding.campaignId;
     }
 
-    const index = await this.store.listCampaignIndex();
     if (index.length === 0) return undefined;
 
     if (projectKey) {
-      const byProject = index.find((c) => c.projectKey === projectKey);
+      const byProject = index.find(
+        (c) => c.projectKey.toLowerCase() === projectKey.trim().toLowerCase(),
+      );
       if (byProject) return byProject.campaignId;
     }
 
@@ -457,8 +620,12 @@ export class RightsCommandService {
     } else if (req.issueKey) {
       const binding = await this.store.lookupIssueBinding(req.issueKey);
       if (binding) {
-        activeLoaded = loadedAll.find((r) => r.snapshot.campaignId === binding.campaignId);
-        matchedBindingLaunchId = binding.launchId;
+        // Zero existence oracle: verify asUser() Jira browse access BEFORE switching activeCampaign!
+        const live = await this.jira.getSingleIssueLiveStatus(req.issueKey);
+        if (live.accessible) {
+          activeLoaded = loadedAll.find((r) => r.snapshot.campaignId === binding.campaignId);
+          matchedBindingLaunchId = binding.launchId;
+        }
       }
     }
 
@@ -613,8 +780,19 @@ export class RightsCommandService {
       };
     }
 
+    let resolvedTargetLaunchIds: Id[] | undefined;
+    if (req.targetLaunchIds && req.targetLaunchIds.length > 0) {
+      const accessibleIds = await this.filterAccessibleLaunchIds(
+        loaded.snapshot,
+        req.targetLaunchIds,
+        liveIssues,
+      );
+      resolvedTargetLaunchIds =
+        accessibleIds.length > 0 ? accessibleIds : ['__rw_inaccessible_or_unknown__'];
+    }
+
     const plan = runComputeMinCostSwap(loaded.snapshot, {
-      targetLaunchIds: req.targetLaunchIds,
+      targetLaunchIds: resolvedTargetLaunchIds,
       slipOverlay: resolvedSlipOverlay,
       allowCarveOut: req.allowCarveOut ?? true,
       maxBudgetUsd: req.maxBudgetUsd,
@@ -626,14 +804,12 @@ export class RightsCommandService {
 
   /** 8. applyAssetSwap */
   async applyAssetSwap(req: ApplyAssetSwapRequest): Promise<CampaignViewPayload> {
+    const { commandId, expectedStamp } = this.requireCommandMetadata(
+      req.commandId,
+      req.expectedStamp,
+    );
     if (!req.swaps || req.swaps.length === 0) {
       throw new RightsServiceError('VALIDATION_ERROR', 'At least one asset swap is required.');
-    }
-    if (!req.commandId || !req.expectedStamp) {
-      throw new RightsServiceError(
-        'VALIDATION_ERROR',
-        'commandId and expectedStamp are required for mutating commands.',
-      );
     }
 
     const currentUser = await this.jira.getCurrentUser();
@@ -648,7 +824,7 @@ export class RightsCommandService {
     });
     const idemp = await this.store.checkIdempotentCommand(
       req.campaignId,
-      req.commandId,
+      commandId,
       requestHash,
     );
     if (idemp.hit) {
@@ -693,9 +869,6 @@ export class RightsCommandService {
       stamp: computeSnapshotStamp(nextDraft),
     };
 
-    const existingEvents = await this.store.listAuditEvents(req.campaignId, {
-      hydrateSnapshots: false,
-    });
     const swapDesc = req.swaps.map((s) => `${s.fromAssetId} -> ${s.toAssetId}`).join(', ');
     const deltas: AuditEventDelta[] = req.swaps.map((s) => ({
       entityKind: 'ASSET',
@@ -705,7 +878,7 @@ export class RightsCommandService {
       after: s.toAssetId,
     }));
 
-    const event = appendAuditEvent(req.campaignId, existingEvents, {
+    const event = this.buildNextAuditEventFromHead(loaded, {
       timestampIso: nowIso,
       actorAccountId: currentUser.accountId,
       actorDisplayName: currentUser.displayName,
@@ -721,11 +894,11 @@ export class RightsCommandService {
 
     const committed = await this.store.commitMutationAtomically({
       campaignId: req.campaignId,
-      expectedStamp: req.expectedStamp,
+      expectedStamp,
       nextSnapshot,
       events: [event],
       command: {
-        commandId: req.commandId,
+        commandId,
         requestHash,
         resultSummary: { revision: nextSnapshot.revision, swaps: req.swaps },
       },
@@ -757,14 +930,30 @@ export class RightsCommandService {
       await this.resolveAccessibleLaunch(loaded.snapshot, req.launchKeyOrId, liveIssues);
     }
 
+    // Zero existence/financial oracle: validate every SLIP_LAUNCH_DATE target against Jira visibility BEFORE auditing!
+    if (Array.isArray(req.amendments)) {
+      for (const amendment of req.amendments) {
+        if (
+          amendment &&
+          typeof amendment === 'object' &&
+          amendment.kind === 'SLIP_LAUNCH_DATE' &&
+          typeof amendment.launchId === 'string' &&
+          amendment.launchId.trim()
+        ) {
+          await this.resolveAccessibleLaunch(loaded.snapshot, amendment.launchId, liveIssues);
+        }
+      }
+    }
+
+    const redactionCtx = buildRedactionContext(loaded.snapshot, liveIssues);
     const result = runAuditRightsRider(loaded.snapshot, {
       riderSourceText: req.riderSourceText,
       amendments: req.amendments,
       launchKeyOrId: req.launchKeyOrId,
       computeRemediation: req.computeRemediation ?? true,
+      inaccessibleLaunchIds: redactionCtx.restrictedLaunchIds,
     });
 
-    const redactionCtx = buildRedactionContext(loaded.snapshot, liveIssues);
     return redactRiderAuditResult(result, redactionCtx);
   }
 
@@ -772,6 +961,10 @@ export class RightsCommandService {
   async recordReleaseVerification(
     req: RecordReleaseVerificationRequest,
   ): Promise<CampaignViewPayload> {
+    const { commandId, expectedStamp } = this.requireCommandMetadata(
+      req.commandId,
+      req.expectedStamp,
+    );
     if (!req.releaseReference?.trim() || !req.signerName?.trim() || !req.signedAtIso?.trim()) {
       throw new RightsServiceError(
         'VALIDATION_ERROR',
@@ -792,7 +985,7 @@ export class RightsCommandService {
     });
     const idemp = await this.store.checkIdempotentCommand(
       req.campaignId,
-      req.commandId,
+      commandId,
       requestHash,
     );
     if (idemp.hit) {
@@ -828,8 +1021,7 @@ export class RightsCommandService {
       stamp: computeSnapshotStamp(nextDraft),
     };
 
-    const existingEvents = await this.store.listAuditEvents(req.campaignId);
-    const event = appendAuditEvent(req.campaignId, existingEvents, {
+    const event = this.buildNextAuditEventFromHead(loaded, {
       timestampIso: nowIso,
       actorAccountId: currentUser.accountId,
       actorDisplayName: currentUser.displayName,
@@ -853,11 +1045,11 @@ export class RightsCommandService {
 
     const committed = await this.store.commitMutationAtomically({
       campaignId: req.campaignId,
-      expectedStamp: req.expectedStamp,
+      expectedStamp,
       nextSnapshot,
       events: [event],
       command: {
-        commandId: req.commandId,
+        commandId,
         requestHash,
         resultSummary: { revision: nextSnapshot.revision, assetId: asset.id },
       },
@@ -880,6 +1072,10 @@ export class RightsCommandService {
 
   /** 11. updateLaunchDates */
   async updateLaunchDates(req: UpdateLaunchDatesRequest): Promise<CampaignViewPayload> {
+    const { commandId, expectedStamp } = this.requireCommandMetadata(
+      req.commandId,
+      req.expectedStamp,
+    );
     if (!isValidIsoDate(req.windowStartIso) || !isValidIsoDate(req.windowEndIso)) {
       throw new RightsServiceError(
         'VALIDATION_ERROR',
@@ -907,7 +1103,7 @@ export class RightsCommandService {
     });
     const idemp = await this.store.checkIdempotentCommand(
       req.campaignId,
-      req.commandId,
+      commandId,
       requestHash,
     );
     if (idemp.hit) {
@@ -974,8 +1170,7 @@ export class RightsCommandService {
       };
     });
 
-    const existingEvents = await this.store.listAuditEvents(req.campaignId);
-    const event = appendAuditEvent(req.campaignId, existingEvents, {
+    const event = this.buildNextAuditEventFromHead(loaded, {
       timestampIso: nowIso,
       actorAccountId: currentUser.accountId,
       actorDisplayName: currentUser.displayName,
@@ -994,11 +1189,11 @@ export class RightsCommandService {
 
     const committed = await this.store.commitMutationAtomically({
       campaignId: req.campaignId,
-      expectedStamp: req.expectedStamp,
+      expectedStamp,
       nextSnapshot,
       events: [event],
       command: {
-        commandId: req.commandId,
+        commandId,
         requestHash,
         resultSummary: { revision: nextSnapshot.revision, affectedIds },
       },
@@ -1297,7 +1492,21 @@ export class RightsCommandService {
     let verifiedSwaps: AssetSwapSpec[] = [];
     let verifiedCarveOuts: TerritoryCarveOutSlice[] = [];
     let releaseAssetIds: Id[] = [];
-    let targetLaunchIds: Id[] = req.targetLaunchIds ? [...req.targetLaunchIds] : [];
+    let resolvedRequestedTargetLaunchIds: Id[] | undefined;
+    if (req.targetLaunchIds && req.targetLaunchIds.length > 0) {
+      const accessibleIds = await this.filterAccessibleLaunchIds(
+        loaded.snapshot,
+        req.targetLaunchIds,
+        liveIssues,
+      );
+      resolvedRequestedTargetLaunchIds =
+        accessibleIds.length > 0 ? accessibleIds : ['__rw_inaccessible_or_unknown__'];
+    }
+    let targetLaunchIds: Id[] =
+      resolvedRequestedTargetLaunchIds &&
+      resolvedRequestedTargetLaunchIds[0] !== '__rw_inaccessible_or_unknown__'
+        ? [...resolvedRequestedTargetLaunchIds]
+        : [];
     let totalSwapCostUsd = 0;
     let mediaProtectedUsd = 0;
     let executable = false;
@@ -1310,7 +1519,7 @@ export class RightsCommandService {
         req.swaps && req.swaps.length > 0
           ? req.swaps
           : runComputeMinCostSwap(loaded.snapshot, {
-              targetLaunchIds: req.targetLaunchIds,
+              targetLaunchIds: resolvedRequestedTargetLaunchIds,
             }).bestSwapPlan.swaps;
 
       let invalid = candidateSwaps.length === 0;
@@ -1408,7 +1617,7 @@ export class RightsCommandService {
       }
     } else if (req.remediationType === 'TERRITORY_CARVE_OUT') {
       const plan = runComputeMinCostSwap(loaded.snapshot, {
-        targetLaunchIds: req.targetLaunchIds,
+        targetLaunchIds: resolvedRequestedTargetLaunchIds,
         allowCarveOut: true,
       });
       verifiedCarveOuts =
@@ -1468,10 +1677,7 @@ export class RightsCommandService {
         pinnedManifestHash: loaded.head.manifestHash,
         pinnedTopologyHash: computeTopologyHash(loaded.snapshot),
       };
-      await this.store.saveStagedDraft(req.campaignId, record);
-
-      const existingEvents = await this.store.listAuditEvents(req.campaignId);
-      const event = appendAuditEvent(req.campaignId, existingEvents, {
+      const event = this.buildNextAuditEventFromHead(loaded, {
         timestampIso: nowIso,
         actorAccountId: currentUser.accountId,
         actorDisplayName: currentUser.displayName,
@@ -1488,25 +1694,25 @@ export class RightsCommandService {
         ],
       });
 
+      // Commit head CAS + audit event + staged draft atomically (zero orphaned drafts on STALE_SNAPSHOT)
       await this.store.appendAuditEventAtomically({
         campaignId: req.campaignId,
         expectedStamp: loaded.head.stamp,
         event,
+        stagedDraft: record,
       });
     }
 
     const redactionCtx = buildRedactionContext(loaded.snapshot, liveIssues);
-    return {
-      ...draft,
-      rationale: redactStagedDrafts([draft], redactionCtx)[0].rationale,
-      ...(draft.issueKey
-        ? { issueKey: redactStagedDrafts([draft], redactionCtx)[0].issueKey }
-        : {}),
-    };
+    return redactStagedDrafts([draft], redactionCtx)[0];
   }
 
   /** 18. applyStagedDraft — Enforces Coordinator RBAC, topologyHash & manifest pinning, CAS */
   async applyStagedDraft(req: ApplyStagedDraftRequest): Promise<CampaignViewPayload> {
+    const { commandId, expectedStamp } = this.requireCommandMetadata(
+      req.commandId,
+      req.expectedStamp,
+    );
     const currentUser = await this.jira.getCurrentUser();
     const loaded = await this.loadRequiredCampaign(req.campaignId);
     await this.requireCoordinator(req.campaignId, currentUser);
@@ -1519,7 +1725,7 @@ export class RightsCommandService {
     });
     const idemp = await this.store.checkIdempotentCommand(
       req.campaignId,
-      req.commandId,
+      commandId,
       requestHash,
     );
     if (idemp.hit) {
@@ -1541,8 +1747,7 @@ export class RightsCommandService {
     const nowIso = new Date().toISOString();
 
     if (req.action === 'DISMISS') {
-      const existingEvents = await this.store.listAuditEvents(req.campaignId);
-      const event = appendAuditEvent(req.campaignId, existingEvents, {
+      const event = this.buildNextAuditEventFromHead(loaded, {
         timestampIso: nowIso,
         actorAccountId: currentUser.accountId,
         actorDisplayName: currentUser.displayName,
@@ -1555,8 +1760,13 @@ export class RightsCommandService {
       });
       await this.store.appendAuditEventAtomically({
         campaignId: req.campaignId,
-        expectedStamp: req.expectedStamp,
+        expectedStamp,
         event,
+        command: {
+          commandId,
+          requestHash,
+          resultSummary: { revision: loaded.snapshot.revision, draftId: req.draftId, action: 'DISMISS' },
+        },
       });
       await this.store.updateStagedDraft(req.campaignId, req.draftId, (r) => ({
         ...r,
@@ -1671,8 +1881,7 @@ export class RightsCommandService {
       stamp: computeSnapshotStamp(nextDraftSnap),
     };
 
-    const existingEvents = await this.store.listAuditEvents(req.campaignId);
-    const event = appendAuditEvent(req.campaignId, existingEvents, {
+    const event = this.buildNextAuditEventFromHead(loaded, {
       timestampIso: nowIso,
       actorAccountId: currentUser.accountId,
       actorDisplayName: currentUser.displayName,
@@ -1688,11 +1897,11 @@ export class RightsCommandService {
 
     const committed = await this.store.commitMutationAtomically({
       campaignId: req.campaignId,
-      expectedStamp: req.expectedStamp,
+      expectedStamp,
       nextSnapshot,
       events: [event],
       command: {
-        commandId: req.commandId,
+        commandId,
         requestHash,
         resultSummary: { revision: nextSnapshot.revision, draftId: req.draftId },
       },
@@ -1740,6 +1949,10 @@ export class RightsCommandService {
 
   /** 20. bindJiraIssue */
   async bindJiraIssue(req: BindJiraIssueRequest): Promise<CampaignViewPayload> {
+    const { commandId, expectedStamp } = this.requireCommandMetadata(
+      req.commandId,
+      req.expectedStamp,
+    );
     const currentUser = await this.jira.getCurrentUser();
     const loaded = await this.loadRequiredCampaign(req.campaignId);
     await this.requireCoordinator(req.campaignId, currentUser);
@@ -1753,7 +1966,7 @@ export class RightsCommandService {
     });
     const idemp = await this.store.checkIdempotentCommand(
       req.campaignId,
-      req.commandId,
+      commandId,
       requestHash,
     );
     if (idemp.hit) {
@@ -1783,10 +1996,88 @@ export class RightsCommandService {
       if (!isValidIsoDate(c.windowStartIso) || !isValidIsoDate(c.windowEndIso)) {
         throw new RightsServiceError('VALIDATION_ERROR', 'Invalid launch date window.');
       }
-      boundLaunchId = c.launchCode || liveIssue.issueKey;
+      if (compareIsoDates(c.windowStartIso, c.windowEndIso) > 0) {
+        throw new RightsServiceError(
+          'VALIDATION_ERROR',
+          `Launch windowStartIso (${c.windowStartIso}) cannot be after windowEndIso (${c.windowEndIso}).`,
+        );
+      }
+      if (
+        typeof c.mediaBudgetUsd !== 'number' ||
+        !Number.isFinite(c.mediaBudgetUsd) ||
+        c.mediaBudgetUsd < 0
+      ) {
+        throw new RightsServiceError(
+          'VALIDATION_ERROR',
+          'mediaBudgetUsd must be a finite non-negative number.',
+        );
+      }
+      if (
+        !Array.isArray(c.territories) ||
+        c.territories.length === 0 ||
+        c.territories.some((t) => !isTerritory(t))
+      ) {
+        throw new RightsServiceError(
+          'VALIDATION_ERROR',
+          'createNewLaunch requires at least one valid territory.',
+        );
+      }
+      if (
+        !Array.isArray(c.channels) ||
+        c.channels.length === 0 ||
+        c.channels.some((ch) => !isChannel(ch))
+      ) {
+        throw new RightsServiceError(
+          'VALIDATION_ERROR',
+          'createNewLaunch requires at least one valid channel.',
+        );
+      }
+
+      const rawLaunchCode =
+        typeof c.launchCode === 'string' && c.launchCode.length > 0
+          ? c.launchCode
+          : liveIssue.issueKey;
+      if (
+        FORBIDDEN_PROTO_KEYS.has(rawLaunchCode.trim()) ||
+        rawLaunchCode.includes('\x00') ||
+        rawLaunchCode.length > 120
+      ) {
+        throw new RightsServiceError(
+          'VALIDATION_ERROR',
+          `Invalid launchCode "${rawLaunchCode}".`,
+        );
+      }
+      boundLaunchId = rawLaunchCode;
+      if (cloned.launches.some((l) => l.id === boundLaunchId)) {
+        throw new RightsServiceError(
+          'VALIDATION_ERROR',
+          `Launch "${boundLaunchId}" already exists in campaign "${req.campaignId}".`,
+        );
+      }
+
+      const deps = c.dependsOnLaunchIds ?? [];
+      if (!Array.isArray(deps)) {
+        throw new RightsServiceError('VALIDATION_ERROR', 'dependsOnLaunchIds must be an array.');
+      }
+      const existingLaunchIds = new Set(cloned.launches.map((l) => l.id));
+      for (const depId of deps) {
+        if (
+          typeof depId !== 'string' ||
+          FORBIDDEN_PROTO_KEYS.has(depId.trim()) ||
+          depId === boundLaunchId ||
+          depId === liveIssue.issueKey ||
+          !existingLaunchIds.has(depId)
+        ) {
+          throw new RightsServiceError(
+            'VALIDATION_ERROR',
+            `Invalid, unknown, or self-cyclic launch dependency "${String(depId)}".`,
+          );
+        }
+      }
+
       cloned.launches.push({
         id: boundLaunchId,
-        launchCode: c.launchCode || liveIssue.issueKey,
+        launchCode: rawLaunchCode,
         name: c.name,
         regionLabel: c.regionLabel,
         jiraIssueId: liveIssue.issueId,
@@ -1798,7 +2089,7 @@ export class RightsCommandService {
         windowEndIso: c.windowEndIso,
         mediaBudgetUsd: c.mediaBudgetUsd,
         deliverableIds: c.deliverableIds,
-        dependsOnLaunchIds: c.dependsOnLaunchIds ?? [],
+        dependsOnLaunchIds: deps,
         competitorCategories: c.competitorCategories ?? [],
         ownerDisplayName: currentUser.displayName,
         statusHint: 'PLANNED',
@@ -1822,8 +2113,7 @@ export class RightsCommandService {
       stamp: computeSnapshotStamp(nextDraft),
     };
 
-    const existingEvents = await this.store.listAuditEvents(req.campaignId);
-    const event = appendAuditEvent(req.campaignId, existingEvents, {
+    const event = this.buildNextAuditEventFromHead(loaded, {
       timestampIso: nowIso,
       actorAccountId: currentUser.accountId,
       actorDisplayName: currentUser.displayName,
@@ -1842,11 +2132,11 @@ export class RightsCommandService {
 
     const committed = await this.store.commitMutationAtomically({
       campaignId: req.campaignId,
-      expectedStamp: req.expectedStamp,
+      expectedStamp,
       nextSnapshot,
       events: [event],
       command: {
-        commandId: req.commandId,
+        commandId,
         requestHash,
         resultSummary: { revision: nextSnapshot.revision, boundLaunchId, issueKey: liveIssue.issueKey },
       },
@@ -1870,6 +2160,10 @@ export class RightsCommandService {
 
   /** 21. unbindJiraIssue */
   async unbindJiraIssue(req: UnbindJiraIssueRequest): Promise<CampaignViewPayload> {
+    const { commandId, expectedStamp } = this.requireCommandMetadata(
+      req.commandId,
+      req.expectedStamp,
+    );
     const currentUser = await this.jira.getCurrentUser();
     const loaded = await this.loadRequiredCampaign(req.campaignId);
     await this.requireCoordinator(req.campaignId, currentUser);
@@ -1881,7 +2175,7 @@ export class RightsCommandService {
     });
     const idemp = await this.store.checkIdempotentCommand(
       req.campaignId,
-      req.commandId,
+      commandId,
       requestHash,
     );
     if (idemp.hit) {
@@ -1911,8 +2205,7 @@ export class RightsCommandService {
       stamp: computeSnapshotStamp(nextDraft),
     };
 
-    const existingEvents = await this.store.listAuditEvents(req.campaignId);
-    const event = appendAuditEvent(req.campaignId, existingEvents, {
+    const event = this.buildNextAuditEventFromHead(loaded, {
       timestampIso: nowIso,
       actorAccountId: currentUser.accountId,
       actorDisplayName: currentUser.displayName,
@@ -1928,11 +2221,11 @@ export class RightsCommandService {
     const clearanceSummary = evaluateCampaignClearance(nextSnapshot, { evaluatedAtIso: nowIso });
     const committed = await this.store.commitMutationAtomically({
       campaignId: req.campaignId,
-      expectedStamp: req.expectedStamp,
+      expectedStamp,
       nextSnapshot,
       events: [event],
       command: {
-        commandId: req.commandId,
+        commandId,
         requestHash,
         resultSummary: { revision: nextSnapshot.revision, launchId: target.id },
       },

@@ -36,11 +36,15 @@ import type {
   Territory,
 } from './types';
 
+export const MAX_RIDER_SLIP_DAYS = 3650;
+
 export interface AuditRightsRiderInput {
   riderSourceText: string;
   amendments: RightsRiderAmendment[];
   launchKeyOrId?: string;
   computeRemediation?: boolean;
+  /** Optional set of inaccessible launch IDs to treat identically to unknown launches (fail-closed). */
+  inaccessibleLaunchIds?: ReadonlySet<Id>;
 }
 
 const VALID_AMENDMENT_KINDS = new Set<RightsRiderAmendmentKind>([
@@ -56,6 +60,7 @@ const VALID_AMENDMENT_KINDS = new Set<RightsRiderAmendmentKind>([
 function validateAmendment(
   snapshot: CampaignSnapshot,
   amendment: RightsRiderAmendment,
+  inaccessibleLaunchIds?: ReadonlySet<Id>,
 ): string | null {
   if (!amendment || typeof amendment !== 'object') {
     return 'Amendment entry must be a structured object.';
@@ -95,17 +100,21 @@ function validateAmendment(
   }
 
   if (amendment.kind === 'SLIP_LAUNCH_DATE') {
-    if (!amendment.launchId) {
+    if (!amendment.launchId || typeof amendment.launchId !== 'string') {
       return `SLIP_LAUNCH_DATE amendment "${amendment.id}" requires launchId.`;
     }
-    const foundLaunch = snapshot.launches.some(
+    const matchedLaunch = snapshot.launches.find(
       (l) => l.id === amendment.launchId || l.launchCode === amendment.launchId || l.jiraIssueKey === amendment.launchId,
     );
-    if (!foundLaunch) {
-      return `Unknown launchId "${amendment.launchId}" (fail-closed).`;
+    if (!matchedLaunch || inaccessibleLaunchIds?.has(matchedLaunch.id)) {
+      return `Launch not found or inaccessible (fail-closed).`;
     }
-    if (typeof amendment.slipDays !== 'number' || !Number.isInteger(amendment.slipDays)) {
-      return `SLIP_LAUNCH_DATE amendment "${amendment.id}" requires an integer slipDays.`;
+    if (
+      typeof amendment.slipDays !== 'number' ||
+      !Number.isInteger(amendment.slipDays) ||
+      Math.abs(amendment.slipDays) > MAX_RIDER_SLIP_DAYS
+    ) {
+      return `SLIP_LAUNCH_DATE amendment "${amendment.id}" requires an integer slipDays between -${MAX_RIDER_SLIP_DAYS} and ${MAX_RIDER_SLIP_DAYS}.`;
     }
     return null;
   }
@@ -368,7 +377,11 @@ export function auditRightsRider(
   let unparsedOrInvalidClauseCount = 0;
 
   for (const amendment of input.amendments) {
-    const validationError = validateAmendment(workingSnapshot, amendment);
+    const validationError = validateAmendment(
+      workingSnapshot,
+      amendment,
+      input.inaccessibleLaunchIds,
+    );
     if (validationError) {
       unparsedOrInvalidClauseCount++;
       clauseFindings.push({

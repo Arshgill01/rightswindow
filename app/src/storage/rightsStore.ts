@@ -29,6 +29,7 @@ export type RightsEntityName =
 export interface RwHeadEntity {
   stamp: string;
   revision: number;
+  eventCount?: number;
   manifestHash: string;
   eventHash: string;
   projectKey: string;
@@ -317,7 +318,7 @@ const KEY_INDEX_JQL_BLOCKED = 'rw:index:jql-blocked';
 const KEY_INDEX_JQL_ASSETS = 'rw:index:jql-assets';
 
 function sanitizeKeyPart(raw: string): string {
-  const cleaned = raw.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
+  const cleaned = String(raw ?? '').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
   return cleaned.length > 0 ? cleaned : 'empty';
 }
 
@@ -457,6 +458,12 @@ export interface AppendEventInput {
   campaignId: Id;
   expectedStamp: string;
   event: AuditEventRecord;
+  command?: {
+    commandId: Id;
+    requestHash: string;
+    resultSummary: unknown;
+  };
+  stagedDraft?: StoredDraftRecord;
   driftAlert?: DriftAlertSummary;
   outboxItems?: RwOutboxEntity[];
 }
@@ -580,17 +587,31 @@ export class RightsStore {
     const snapshot = await this.loadSnapshotByManifestHash(campaignId, head.manifestHash);
     if (!snapshot) return undefined;
 
-    const resolvedMeta: CampaignMeta = meta ?? {
-      campaignId,
-      createdByAccountId: snapshot.updatedByAccountId,
-      coordinatorAccountIds: [snapshot.updatedByAccountId],
-      eventCount: 0,
-      manifestBlobs: { [head.manifestHash]: 0 },
-      commandRing: [],
-      outboxRing: [],
-      updatedAtIso: snapshot.updatedAtIso,
+    const authoritativeEventCount =
+      typeof head.eventCount === 'number'
+        ? head.eventCount
+        : (meta?.eventCount ?? 0);
+
+    const resolvedMeta: CampaignMeta = meta
+      ? {
+          ...meta,
+          eventCount: Math.max(meta.eventCount, authoritativeEventCount),
+        }
+      : {
+          campaignId,
+          createdByAccountId: snapshot.updatedByAccountId,
+          coordinatorAccountIds: [snapshot.updatedByAccountId],
+          eventCount: authoritativeEventCount,
+          manifestBlobs: { [head.manifestHash]: 0 },
+          commandRing: [],
+          outboxRing: [],
+          updatedAtIso: snapshot.updatedAtIso,
+        };
+    const normalizedHead: RwHeadEntity = {
+      ...head,
+      eventCount: authoritativeEventCount,
     };
-    return { head, snapshot, meta: resolvedMeta };
+    return { head: normalizedHead, snapshot, meta: resolvedMeta };
   }
 
   async isCoordinator(campaignId: Id, accountId: string): Promise<boolean> {
@@ -677,6 +698,7 @@ export class RightsStore {
       const nextHead: RwHeadEntity = {
         stamp: snapshot.stamp,
         revision: snapshot.revision,
+        eventCount: lastEvent.sequence,
         manifestHash: finalBlob.hash,
         eventHash: lastEvent.eventHash,
         projectKey: snapshot.projectKey,
@@ -694,6 +716,7 @@ export class RightsStore {
           key: item.key,
           value: item.entity,
           entityName: ENTITY_EVENT,
+          condition: { field: 'stamp', op: 'notExists' } as EntityCondition,
         })),
       ];
 
@@ -771,7 +794,10 @@ export class RightsStore {
       jqlProjection,
     } = input;
 
-    const currentMeta = await this.getMeta(campaignId);
+    const [currentHead, currentMeta] = await Promise.all([
+      this.getHead(campaignId),
+      this.getMeta(campaignId),
+    ]);
     const existingManifestHashes = new Set(Object.keys(currentMeta?.manifestBlobs ?? {}));
     const newlyWrittenBlobs = new Map<string, number>();
 
@@ -816,17 +842,28 @@ export class RightsStore {
           key: eventEntityKey(campaignId, evt.sequence),
           value: entity,
           entityName: ENTITY_EVENT,
+          condition: { field: 'stamp', op: 'notExists' },
         });
       }
+
+      const prevEventCount =
+        typeof currentHead?.eventCount === 'number'
+          ? currentHead.eventCount
+          : (currentMeta?.eventCount ?? 0);
+      const nextEventCount =
+        events.length > 0
+          ? Math.max(prevEventCount, events[events.length - 1].sequence)
+          : prevEventCount;
 
       const latestEventHash =
         events.length > 0
           ? events[events.length - 1].eventHash
-          : (await this.getHead(campaignId))?.eventHash ?? '';
+          : currentHead?.eventHash ?? '';
 
       const nextHead: RwHeadEntity = {
         stamp: nextSnapshot.stamp,
         revision: nextSnapshot.revision,
+        eventCount: nextEventCount,
         manifestHash: nextBlob.hash,
         eventHash: latestEventHash,
         projectKey: nextSnapshot.projectKey,
@@ -853,6 +890,7 @@ export class RightsStore {
           key: commandEntityKey(campaignId, command.commandId),
           value: cmdEntity,
           entityName: ENTITY_COMMAND,
+          condition: { field: 'stamp', op: 'notExists' },
         });
       }
 
@@ -972,16 +1010,29 @@ export class RightsStore {
    * advancing rw-head.stamp and rw-head.eventHash under optimistic CAS.
    */
   async appendAuditEventAtomically(input: AppendEventInput): Promise<RwHeadEntity> {
-    const { campaignId, expectedStamp, event, driftAlert, outboxItems = [] } = input;
+    const {
+      campaignId,
+      expectedStamp,
+      event,
+      command,
+      stagedDraft,
+      driftAlert,
+      outboxItems = [],
+    } = input;
     const loaded = await this.loadCampaign(campaignId);
     if (!loaded) {
       throw new RightsServiceError('NOT_FOUND', `Campaign "${campaignId}" not found.`);
     }
 
+    const prevEventCount =
+      typeof loaded.head.eventCount === 'number'
+        ? loaded.head.eventCount
+        : loaded.meta.eventCount;
     const nextStamp = generateStamp();
     const nextHead: RwHeadEntity = {
       ...loaded.head,
       stamp: nextStamp,
+      eventCount: Math.max(prevEventCount, event.sequence),
       eventHash: event.eventHash,
     };
 
@@ -990,7 +1041,7 @@ export class RightsStore {
     if (event.snapshotAfter) {
       const evtBlob = await this.writeManifestBlob(campaignId, event.snapshotAfter);
       exactSnapshotHash = evtBlob.hash;
-      if (!(evtBlob.hash in loaded.meta.manifestBlobs)) {
+      if (!Object.hasOwn(loaded.meta.manifestBlobs, evtBlob.hash)) {
         newlyWrittenBlobs.set(evtBlob.hash, evtBlob.chunkCount);
       }
     }
@@ -1028,6 +1079,7 @@ export class RightsStore {
         key: eventEntityKey(campaignId, event.sequence),
         value: eventEntity,
         entityName: ENTITY_EVENT,
+        condition: { field: 'stamp', op: 'notExists' },
       },
       ...outboxItems.map((item) => ({
         key: outboxEntityKey(campaignId, item.payload.outboxId),
@@ -1035,6 +1087,36 @@ export class RightsStore {
         entityName: ENTITY_OUTBOX,
       })),
     ];
+
+    if (command) {
+      const cmdEntity: RwCommandEntity = {
+        stamp: nextStamp,
+        requestHash: command.requestHash,
+        result: command.resultSummary,
+      };
+      txSets.push({
+        key: commandEntityKey(campaignId, command.commandId),
+        value: cmdEntity,
+        entityName: ENTITY_COMMAND,
+        condition: { field: 'stamp', op: 'notExists' },
+      });
+    }
+
+    if (stagedDraft) {
+      const existingDrafts = await this.listDraftRecords(campaignId);
+      const filteredDrafts = existingDrafts.filter(
+        (r) => r.draft.draftId !== stagedDraft.draft.draftId,
+      );
+      filteredDrafts.unshift(stagedDraft);
+      const nextDraftsDoc: CampaignDraftsDoc = {
+        drafts: filteredDrafts.slice(0, MAX_DRAFTS),
+        updatedAtIso: stagedDraft.draft.stagedAtIso,
+      };
+      txSets.push({
+        key: draftsKey(campaignId),
+        value: nextDraftsDoc,
+      });
+    }
 
     try {
       await this.driver.transact({ sets: txSets });
@@ -1058,6 +1140,16 @@ export class RightsStore {
       nextBlobs[hash] = chunkCount;
     }
 
+    const nextCommandRing = [...loaded.meta.commandRing];
+    const evictedCommandIds: string[] = [];
+    if (command && !nextCommandRing.includes(command.commandId)) {
+      nextCommandRing.push(command.commandId);
+      while (nextCommandRing.length > MAX_COMMAND_RING) {
+        const oldest = nextCommandRing.shift();
+        if (oldest) evictedCommandIds.push(oldest);
+      }
+    }
+
     const nextOutboxRing = [...loaded.meta.outboxRing];
     const evictedOutboxIds: string[] = [];
     for (const item of outboxItems) {
@@ -1075,12 +1167,16 @@ export class RightsStore {
       ...loaded.meta,
       eventCount: Math.max(loaded.meta.eventCount, event.sequence),
       manifestBlobs: nextBlobs,
+      commandRing: nextCommandRing,
       outboxRing: nextOutboxRing,
       updatedAtIso: event.timestampIso,
     };
 
     const sideEffects: Promise<unknown>[] = [
       this.driver.set(metaKey(campaignId), updatedMeta),
+      ...evictedCommandIds.map((cid) =>
+        this.driver.deleteEntity(ENTITY_COMMAND, commandEntityKey(campaignId, cid)).catch(() => undefined),
+      ),
       ...evictedOutboxIds.map((oid) =>
         this.driver.deleteEntity(ENTITY_OUTBOX, outboxEntityKey(campaignId, oid)).catch(() => undefined),
       ),
@@ -1099,8 +1195,11 @@ export class RightsStore {
     campaignId: Id,
     options?: { hydrateSnapshots?: boolean; maxEvents?: number },
   ): Promise<AuditEventRecord[]> {
-    const meta = await this.getMeta(campaignId);
-    const total = meta?.eventCount ?? 0;
+    const [head, meta] = await Promise.all([
+      this.getHead(campaignId),
+      this.getMeta(campaignId),
+    ]);
+    const total = Math.max(head?.eventCount ?? 0, meta?.eventCount ?? 0);
     if (total === 0) return [];
 
     const startSeq =
@@ -1290,8 +1389,10 @@ export class RightsStore {
   // ---- Issue Bindings & Global JQL Indexes --------------------------------
 
   async lookupIssueBinding(issueKey: string): Promise<IssueBindingEntry | undefined> {
+    if (!issueKey || typeof issueKey !== 'string') return undefined;
     const doc = await this.driver.get<IssueBindingsDoc>(KEY_INDEX_ISSUE_BINDINGS);
-    return doc?.byIssueKey?.[issueKey];
+    if (!doc?.byIssueKey || typeof doc.byIssueKey !== 'object') return undefined;
+    return Object.hasOwn(doc.byIssueKey, issueKey) ? doc.byIssueKey[issueKey] : undefined;
   }
 
   async syncIssueBindingsForCampaign(snapshot: CampaignSnapshot): Promise<void> {
@@ -1382,12 +1483,16 @@ export class RightsStore {
 
   async getBlockedIssueKeysForJql(): Promise<string[]> {
     const doc = await this.driver.get<GlobalJqlBlockedDoc>(KEY_INDEX_JQL_BLOCKED);
-    return doc?.issueKeys ?? [];
+    return Array.isArray(doc?.issueKeys) ? doc.issueKeys : [];
   }
 
   async getIssueKeysUsingAssetForJql(assetId: string): Promise<string[]> {
+    if (!assetId || typeof assetId !== 'string') return [];
     const doc = await this.driver.get<GlobalJqlAssetsDoc>(KEY_INDEX_JQL_ASSETS);
-    return doc?.byAssetId?.[assetId] ?? [];
+    if (!doc?.byAssetId || typeof doc.byAssetId !== 'object') return [];
+    if (!Object.hasOwn(doc.byAssetId, assetId)) return [];
+    const keys = doc.byAssetId[assetId];
+    return Array.isArray(keys) ? keys : [];
   }
 
   // ---- Full KVS & Custom Entity Garbage Collection ------------------------
@@ -1418,7 +1523,7 @@ export class RightsStore {
     );
 
     // 2. Delete all rw-event entities
-    const eventCount = meta?.eventCount ?? 0;
+    const eventCount = Math.max(head?.eventCount ?? 0, meta?.eventCount ?? 0);
     const eventDeletes: Promise<void>[] = [];
     for (let s = 1; s <= eventCount; s += 1) {
       eventDeletes.push(this.driver.deleteEntity(ENTITY_EVENT, eventEntityKey(campaignId, s)));

@@ -23,7 +23,8 @@ function normalizeOperator(event: JqlFunctionEvent): 'in' | 'not in' {
   return raw === 'not in' ? 'not in' : 'in';
 }
 
-function sanitizeAndCapIssueKeys(keys: string[]): string[] {
+function sanitizeAndCapIssueKeys(keys: unknown): string[] {
+  if (!Array.isArray(keys)) return [];
   const valid = new Set<string>();
   for (const key of keys) {
     if (typeof key === 'string' && VALID_ISSUE_KEY_RE.test(key)) {
