@@ -59,7 +59,7 @@ try {
     return path.join(tmpDir, rel);
   });
 
-  execFileSync(process.execPath, ['--test', ...compiledTests], {
+  execFileSync(process.execPath, ['--test', '--test-concurrency=1', ...compiledTests], {
     cwd: APP_DIR,
     stdio: 'inherit',
     env: {
