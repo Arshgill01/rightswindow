@@ -1,123 +1,43 @@
-import Resolver from '@forge/resolver';
-import { RESOLVER_METHODS, type ResolverErrorPayload } from './handlers/resolverContract';
+import { createRightsActions } from './actions/rightsActions';
+import { createIssueContextStatusHandler } from './handlers/issueContextStatus';
+import { createIssueUpdatedTriggerHandler } from './handlers/issueTrigger';
+import {
+  createJqlRightsBlockedLaunchesHandler,
+  createJqlRightsUsingAssetHandler,
+} from './handlers/jqlFunctions';
+import { createForgeResolver } from './handlers/resolver';
+import { JiraAdapter } from './services/jiraAdapter';
+import { RightsCommandService } from './services/rightsCommandService';
+import { RightsStore } from './storage/rightsStore';
 
-const resolver = new Resolver();
+// Production Forge runtime singletons (NEVER imports test-only drivers)
+const store = new RightsStore();
+const jira = new JiraAdapter();
+const service = new RightsCommandService(store, jira);
+const actions = createRightsActions(service);
+service.setMcpExecutor(actions.executeToolByKey);
 
-const notImplemented = (method: string): ResolverErrorPayload => ({
-  ok: false,
-  code: 'INTERNAL_ERROR',
-  message: `RightsWindow Wave 0 stub: ${method} awaits Wave 1 rw-forge-backend implementation.`,
-});
+const forgeResolver = createForgeResolver(service);
 
-for (const method of Object.values(RESOLVER_METHODS)) {
-  resolver.define(method, async () => notImplemented(method));
-}
+// 1. Custom UI & Automation Config Resolver (25 RPC operations)
+export const resolverHandler = forgeResolver.handler;
 
-export const resolverHandler = resolver.getDefinitions();
+// 2. Dynamic 5-Tier Issue Context Lozenge
+export const issueContextStatusHandler = createIssueContextStatusHandler(jira);
 
-export const issueContextStatusHandler = async () => ({
-  status: {
-    type: 'lozenge',
-    value: { label: 'CLEARANCE', type: 'inprogress' },
-  },
-});
+// 3. Native Jira JQL Functions
+export const jqlRightsBlockedLaunchesHandler = createJqlRightsBlockedLaunchesHandler(store);
+export const jqlRightsUsingAssetHandler = createJqlRightsUsingAssetHandler(store);
 
-export const jqlRightsBlockedLaunchesHandler = async () => ({
-  jql: 'issuekey in ()',
-});
+// 4. Changelog-Filtered Jira Issue Drift Trigger
+export const issueUpdatedTriggerHandler = createIssueUpdatedTriggerHandler({ store });
 
-export const jqlRightsUsingAssetHandler = async () => ({
-  jql: 'issuekey in ()',
-});
-
-export const issueUpdatedTriggerHandler = async () => ({ ok: true });
-
-export const listCampaignsAction = async () => ({
-  campaignCount: 0,
-  activeCampaignId: '',
-  totalMediaAtRiskUsd: 0,
-  summary: 'RightsWindow Wave 0 stub: no campaigns seeded yet.',
-});
-
-export const evaluateLaunchClearanceAction = async () => ({
-  clearanceState: 'UNKNOWN_MISSING_RELEASE',
-  isCleared: false,
-  mediaBudgetUsd: 0,
-  mediaAtRiskUsd: 0,
-  blockedAssetIds: '',
-  earliestExpiryIso: '',
-  primaryWitnessPath: '',
-  certificateHash: '',
-  snapshotRevision: 0,
-});
-
-export const simulateDateSlipAction = async () => ({
-  newlyBlockedCount: 0,
-  newlyBlockedLaunchKeys: '',
-  newlyExposedMediaUsd: 0,
-  totalMediaAtRiskUsd: 0,
-  tripwireAssetIds: '',
-  primaryWitnessPath: '',
-  recommendedSwapSummary: '',
-  snapshotRevision: 0,
-});
-
-export const computeMinCostSwapAction = async () => ({
-  status: 'NO_ACTION_NEEDED',
-  optimalityProven: true,
-  recommendedStrategy: 'NO_ACTION_NEEDED',
-  swapActionsSummary: '',
-  totalSwapCostUsd: 0,
-  mediaProtectedUsd: 0,
-  carveOutMediaLossUsd: 0,
-  comparisonSummary: '',
-  snapshotRevision: 0,
-});
-
-export const auditRightsRiderAction = async () => ({
-  validClauseCount: 0,
-  unparsedOrInvalidClauseCount: 0,
-  newlyBlockedLaunchKeys: '',
-  deltaMediaAtRiskUsd: 0,
-  afterMediaAtRiskUsd: 0,
-  recommendedSwapSummary: '',
-  summary: 'RightsWindow Wave 0 stub.',
-  snapshotRevision: 0,
-});
-
-export const inspectAssetBlastRadiusAction = async () => ({
-  assetId: '',
-  releaseStatus: 'UNSIGNED',
-  impactedDeliverableIds: '',
-  impactedLaunchKeys: '',
-  totalMediaExposureUsd: 0,
-  newlyBlockedIfRevokedCount: 0,
-  recommendedSwapSummary: '',
-  summary: 'RightsWindow Wave 0 stub.',
-  snapshotRevision: 0,
-});
-
-export const inspectAuditForensicsAction = async () => ({
-  campaignId: '',
-  chainValid: true,
-  checkedEventCount: 0,
-  headEventHash: '',
-  activeDriftAlarmCount: 0,
-  driftIssueKeys: '',
-  failureSummary: '',
-  recentEventSummary: '',
-  summary: 'RightsWindow Wave 0 stub.',
-  snapshotRevision: 0,
-});
-
-export const stageClearanceRemediationAction = async () => ({
-  staged: false,
-  draftId: '',
-  status: 'REJECTED',
-  executable: false,
-  verificationMode: 'REFUSED',
-  totalSwapCostUsd: 0,
-  mediaProtectedUsd: 0,
-  reason: 'RightsWindow Wave 0 stub.',
-  snapshotRevision: 0,
-});
+// 5. All 8 Shared Deterministic Actions (Rovo Agent + Rovo Skill + Forge MCP + Automation)
+export const listCampaignsAction = actions.listCampaignsAction;
+export const evaluateLaunchClearanceAction = actions.evaluateLaunchClearanceAction;
+export const simulateDateSlipAction = actions.simulateDateSlipAction;
+export const computeMinCostSwapAction = actions.computeMinCostSwapAction;
+export const auditRightsRiderAction = actions.auditRightsRiderAction;
+export const inspectAssetBlastRadiusAction = actions.inspectAssetBlastRadiusAction;
+export const inspectAuditForensicsAction = actions.inspectAuditForensicsAction;
+export const stageClearanceRemediationAction = actions.stageClearanceRemediationAction;
