@@ -64,9 +64,29 @@ describe('pureHash (SHA-256 & Canonical JSON)', () => {
     assert.equal(hashCanonicalSync(objA), hashCanonicalSync(objB));
   });
 
-  it('rejects non-finite numbers in canonicalJson', () => {
+  it('rejects non-finite numbers and unsupported types in canonicalJson', () => {
     assert.throws(() => canonicalJson(Number.NaN), /Non-finite/);
     assert.throws(() => canonicalJson(Number.POSITIVE_INFINITY), /Non-finite/);
     assert.throws(() => canonicalJson({ x: Number.NEGATIVE_INFINITY }), /Non-finite/);
+    assert.throws(() => canonicalJson(() => 1), /Unsupported type/);
+  });
+
+  it('handles multi-block payloads (> 10 KB) identically to Node crypto', () => {
+    const large = JSON.stringify({
+      items: Array.from({ length: 300 }, (_, i) => ({ id: `asset-${i}`, budget: i * 12_500 })),
+    });
+    assert.ok(large.length > 10_000);
+    assert.equal(
+      sha256HexSync(large),
+      crypto.createHash('sha256').update(large, 'utf8').digest('hex'),
+    );
+  });
+
+  it('preserves array element order while sorting nested object keys inside arrays', () => {
+    const a = [{ b: 1, a: 2 }, { d: 3, c: 4 }];
+    const b = [{ a: 2, b: 1 }, { c: 4, d: 3 }];
+    const swapped = [{ c: 4, d: 3 }, { a: 2, b: 1 }];
+    assert.equal(hashCanonicalSync(a), hashCanonicalSync(b));
+    assert.notEqual(hashCanonicalSync(a), hashCanonicalSync(swapped));
   });
 });

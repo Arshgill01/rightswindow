@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  computeCellBudgets,
   evaluateCampaignClearance,
   evaluateLaunchClearance,
   EXPIRING_SOON_HEADROOM_DAYS,
@@ -102,9 +103,16 @@ describe('clearance (Solver 1 — 4D Containment, Fail-Closed & Certificates)', 
     assert.equal(verifyClearanceCertificate(ev.certificate, snap).valid, true);
   });
 
+  it('is 100% deterministic across repeated evaluations of the same snapshot', () => {
+    const snap = makeBaseSnapshot();
+    const ev1 = evaluateLaunchClearance(snap, 'L-1');
+    const ev2 = evaluateLaunchClearance(snap, 'L-1');
+    assert.deepEqual(ev1, ev2);
+    assert.equal(ev1.certificate.digestSha256, ev2.certificate.digestSha256);
+  });
+
   it('flags EXPIRING_SOON at exact <= 5d headroom while remaining launchAllowed=true', () => {
     const snap = makeBaseSnapshot();
-    // Window ends Jan 26, grant ends Jan 31 -> exact 5d headroom
     snap.launches[0].windowEndIso = '2026-01-26';
     const ev5 = evaluateLaunchClearance(snap, 'L-1');
     assert.equal(ev5.headroomDays, EXPIRING_SOON_HEADROOM_DAYS);
@@ -115,7 +123,6 @@ describe('clearance (Solver 1 — 4D Containment, Fail-Closed & Certificates)', 
     assert.equal(ev5.certificate.violationCount, 0);
     assert.equal(ev5.warnings.length, 1);
 
-    // Window ends Jan 25 -> 6d headroom -> CLEARED
     snap.launches[0].windowEndIso = '2026-01-25';
     const ev6 = evaluateLaunchClearance(snap, 'L-1');
     assert.equal(ev6.headroomDays, 6);
@@ -142,13 +149,61 @@ describe('clearance (Solver 1 — 4D Containment, Fail-Closed & Certificates)', 
       assert.deepEqual(ev.blockedAssetIds, ['AUD-1']);
     }
 
-    // Dangling/missing asset ID in deliverable must fail closed
     const missingSnap = makeBaseSnapshot();
     missingSnap.deliverables[0].assetIds.push('MISSING-99');
     const missingEv = evaluateLaunchClearance(missingSnap, 'L-1');
     assert.equal(missingEv.isCleared, false);
     assert.equal(missingEv.clearanceState, 'UNKNOWN_MISSING_RELEASE');
     assert.ok(missingEv.blockedAssetIds.includes('MISSING-99'));
+  });
+
+  it('distinguishes BLOCKED_TERRITORY, BLOCKED_CHANNEL, and WINDOW_NOT_YET_ACTIVE precisely', () => {
+    // Territory excluded via EU \ DACH
+    const snapTerr = makeBaseSnapshot();
+    snapTerr.assets[0].grants[0].territories = ['EU'];
+    snapTerr.assets[0].grants[0].excludedTerritories = ['DACH'];
+    const evTerr = evaluateLaunchClearance(snapTerr, 'L-1');
+    assert.equal(evTerr.clearanceState, 'BLOCKED_TERRITORY');
+    assert.equal(evTerr.violations[0].kind, 'TERRITORY_UNCOVERED');
+
+    // Channel excluded
+    const snapChan = makeBaseSnapshot();
+    snapChan.assets[0].grants[0].excludedChannels = ['PAID_SOCIAL'];
+    const evChan = evaluateLaunchClearance(snapChan, 'L-1');
+    assert.equal(evChan.clearanceState, 'BLOCKED_CHANNEL');
+    assert.equal(evChan.violations[0].kind, 'CHANNEL_UNCOVERED');
+
+    // Window starts before grant validFromIso
+    const snapFuture = makeBaseSnapshot();
+    snapFuture.assets[0].grants[0].validFromIso = '2026-01-10';
+    const evFuture = evaluateLaunchClearance(snapFuture, 'L-1');
+    assert.equal(evFuture.clearanceState, 'BLOCKED_EXPIRED');
+    assert.equal(evFuture.violations[0].kind, 'WINDOW_NOT_YET_ACTIVE');
+    assert.equal(evFuture.violations[0].uncoveredDays, 5);
+  });
+
+  it('handles multi-grant interval unions seamlessly across adjacent grants', () => {
+    const snap = makeBaseSnapshot();
+    snap.assets[0].grants = [
+      {
+        id: 'g-part-1',
+        territories: ['EU'],
+        channels: ['PAID_SOCIAL'],
+        validFromIso: '2026-01-01',
+        validUntilIso: '2026-01-10',
+      },
+      {
+        id: 'g-part-2',
+        territories: ['DACH'],
+        channels: ['PAID_SOCIAL'],
+        validFromIso: '2026-01-11',
+        validUntilIso: '2026-01-25',
+      },
+    ];
+    const ev = evaluateLaunchClearance(snap, 'L-1');
+    assert.equal(ev.isCleared, true);
+    assert.equal(ev.earliestExpiryIso, '2026-01-25');
+    assert.equal(ev.headroomDays, 10);
   });
 
   it('handles cyclic deliverable graphs and diamond DAGs safely without infinite loops', () => {
@@ -168,7 +223,7 @@ describe('clearance (Solver 1 — 4D Containment, Fail-Closed & Certificates)', 
         name: 'Child B',
         kind: 'SOCIAL_CUTDOWN',
         assetIds: ['AUD-1'],
-        childDeliverableIds: ['D-A', 'D-D'], // cycle back to D-A!
+        childDeliverableIds: ['D-A', 'D-D'],
       },
       {
         id: 'D-C',
@@ -176,7 +231,7 @@ describe('clearance (Solver 1 — 4D Containment, Fail-Closed & Certificates)', 
         name: 'Child C',
         kind: 'SOCIAL_CUTDOWN',
         assetIds: [],
-        childDeliverableIds: ['D-D', 'D-C'], // self-loop + diamond to D-D!
+        childDeliverableIds: ['D-D', 'D-C'],
       },
       {
         id: 'D-D',
@@ -219,17 +274,15 @@ describe('clearance (Solver 1 — 4D Containment, Fail-Closed & Certificates)', 
       id: 'excl-eu-auto',
       category: 'AUTOMOTIVE',
       competitorName: 'Veloce Motors',
-      territories: ['EU'], // EU overlaps DACH!
+      territories: ['EU'],
       channels: ['PAID_SOCIAL'],
       validFromIso: '2026-01-10',
       validUntilIso: '2026-02-01',
       clauseReference: 'MSA §14.2',
     });
 
-    // Not in AUTOMOTIVE category -> cleared
     assert.equal(evaluateLaunchClearance(snap, 'L-1').isCleared, true);
 
-    // Add AUTOMOTIVE to launch -> clashes because EU ⊃ DACH & dates overlap
     snap.launches[0].competitorCategories = ['AUTOMOTIVE'];
     const clashEv = evaluateLaunchClearance(snap, 'L-1');
     assert.equal(clashEv.isCleared, false);
@@ -237,9 +290,35 @@ describe('clearance (Solver 1 — 4D Containment, Fail-Closed & Certificates)', 
     assert.equal(clashEv.hasExclusivityClash, true);
     assert.equal(clashEv.violations[0].competitorName, 'Veloce Motors');
 
-    // Move exclusivity dates strictly outside launch window -> cleared
     snap.assets[0].exclusivityRestrictions[0].validFromIso = '2026-01-16';
     assert.equal(evaluateLaunchClearance(snap, 'L-1').isCleared, true);
+  });
+
+  it('allocates cell budgets deterministically from explicit sliceBudgets and even splits with remainder', () => {
+    const snap = makeBaseSnapshot();
+    snap.launches[0].territories = ['US', 'UK', 'DACH'];
+    snap.launches[0].channels = ['PAID_SOCIAL'];
+    snap.launches[0].mediaBudgetUsd = 100;
+    const even = computeCellBudgets(snap.launches[0]);
+    assert.equal(even.get('US::PAID_SOCIAL'), 34);
+    assert.equal(even.get('UK::PAID_SOCIAL'), 33);
+    assert.equal(even.get('DACH::PAID_SOCIAL'), 33);
+
+    snap.launches[0].sliceBudgets = [{ territory: 'US', channel: 'PAID_SOCIAL', mediaBudgetUsd: 60 }];
+    const mixed = computeCellBudgets(snap.launches[0]);
+    assert.equal(mixed.get('US::PAID_SOCIAL'), 60);
+    assert.equal(mixed.get('UK::PAID_SOCIAL'), 20);
+    assert.equal(mixed.get('DACH::PAID_SOCIAL'), 20);
+  });
+
+  it('fails closed on invalid launch date windows', () => {
+    const snap = makeBaseSnapshot();
+    snap.launches[0].windowStartIso = '2026-01-20';
+    snap.launches[0].windowEndIso = '2026-01-10';
+    const ev = evaluateLaunchClearance(snap, 'L-1');
+    assert.equal(ev.isCleared, false);
+    assert.equal(ev.clearanceState, 'BLOCKED_EXPIRED');
+    assert.equal(ev.workflowGate.launchAllowed, false);
   });
 
   it('detects every ClearanceCertificate tamper mode (forged digest, forged decision, tampered window, missing asset)', () => {
@@ -291,5 +370,25 @@ describe('clearance (Solver 1 — 4D Containment, Fail-Closed & Certificates)', 
     missingAssetSnap.assets = [];
     const r5 = verifyClearanceCertificate(cert, missingAssetSnap);
     assert.equal(r5.valid, false);
+  });
+
+  it('rejects certificates with stale snapshot revision, tampered checkedAssetIds, or mismatched expiryMs', () => {
+    const snap = makeBaseSnapshot();
+    const ev = evaluateLaunchClearance(snap, 'L-1');
+
+    const staleSnap = { ...snap, revision: 99 };
+    const rStale = verifyClearanceCertificate(ev.certificate, staleSnap);
+    assert.equal(rStale.valid, false);
+    assert.ok(rStale.reasons.some((r) => /revision/.test(r)));
+
+    const tamperedAssets = { ...ev.certificate, checkedAssetIds: [] };
+    const rAssets = verifyClearanceCertificate(tamperedAssets);
+    assert.equal(rAssets.valid, false);
+    assert.ok(rAssets.reasons.some((r) => /checkedAssetIds/.test(r)));
+
+    const tamperedMs = { ...ev.certificate, earliestExpiryMs: 12345 };
+    const rMs = verifyClearanceCertificate(tamperedMs);
+    assert.equal(rMs.valid, false);
+    assert.ok(rMs.reasons.some((r) => /earliestExpiryMs/.test(r)));
   });
 });

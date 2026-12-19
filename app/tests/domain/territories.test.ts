@@ -3,15 +3,21 @@ import { describe, it } from 'node:test';
 
 import {
   addDaysToIsoDate,
+  compareIsoDates,
   dateIntervalsOverlap,
+  dayNumberToIsoDate,
   diffDaysIso,
   effectiveGrantTerritories,
   evaluateIntervalUnionCoverage,
   grantCoversChannel,
   grantCoversSlice,
   grantCoversTerritory,
+  isChannel,
+  isCompetitorCategory,
   isoDateEndOfDayMs,
   isoDateStartOfDayMs,
+  isoDateToDayNumber,
+  isTerritory,
   isValidIsoDate,
   mergeDateIntervals,
   territoriesOverlap,
@@ -36,7 +42,6 @@ describe('territories & 4D interval algebra', () => {
   });
 
   it('handles territory exclusion algebra including GLOBAL \\ APAC, EU \\ DACH, and GLOBAL \\ EU', () => {
-    // GLOBAL \ APAC covers everything except APAC
     assert.equal(grantCoversTerritory(['GLOBAL'], ['APAC'], 'US'), true);
     assert.equal(grantCoversTerritory(['GLOBAL'], ['APAC'], 'UK'), true);
     assert.equal(grantCoversTerritory(['GLOBAL'], ['APAC'], 'EU'), true);
@@ -50,21 +55,27 @@ describe('territories & 4D interval algebra', () => {
       'GLOBAL',
     ]);
 
-    // EU \ DACH covers EU outside DACH, NOT DACH
     assert.equal(grantCoversTerritory(['EU'], ['DACH'], 'EU'), true);
     assert.equal(grantCoversTerritory(['EU'], ['DACH'], 'DACH'), false);
     assert.equal(grantCoversTerritory(['EU'], ['DACH'], 'UK'), false);
     assert.deepEqual(effectiveGrantTerritories(['EU'], ['DACH']), ['EU']);
 
-    // GLOBAL \ EU excludes BOTH EU and inherited DACH
     assert.equal(grantCoversTerritory(['GLOBAL'], ['EU'], 'EU'), false);
     assert.equal(grantCoversTerritory(['GLOBAL'], ['EU'], 'DACH'), false);
     assert.equal(grantCoversTerritory(['GLOBAL'], ['EU'], 'US'), true);
     assert.equal(grantCoversTerritory(['GLOBAL'], ['EU'], 'UK'), true);
     assert.equal(grantCoversTerritory(['GLOBAL'], ['EU'], 'APAC'), true);
 
-    // EU \ GLOBAL covers nothing
     assert.deepEqual(effectiveGrantTerritories(['EU'], ['GLOBAL']), []);
+  });
+
+  it('validates runtime type guards for Territory, Channel, and CompetitorCategory', () => {
+    assert.equal(isTerritory('DACH'), true);
+    assert.equal(isTerritory('EMEA'), false);
+    assert.equal(isChannel('PAID_SOCIAL'), true);
+    assert.equal(isChannel('TIKTOK'), false);
+    assert.equal(isCompetitorCategory('AUTOMOTIVE'), true);
+    assert.equal(isCompetitorCategory('CRYPTO'), false);
   });
 
   it('checks symmetric territory overlap for competitor exclusivity', () => {
@@ -110,10 +121,10 @@ describe('territories & 4D interval algebra', () => {
   });
 
   it('validates leap years, rejects impossible calendar dates, and computes UTC boundary ms', () => {
-    assert.equal(isValidIsoDate('2024-02-29'), true); // leap year
-    assert.equal(isValidIsoDate('2000-02-29'), true); // divisible by 400
-    assert.equal(isValidIsoDate('2026-02-29'), false); // non-leap year
-    assert.equal(isValidIsoDate('1900-02-29'), false); // century non-leap
+    assert.equal(isValidIsoDate('2024-02-29'), true);
+    assert.equal(isValidIsoDate('2000-02-29'), true);
+    assert.equal(isValidIsoDate('2026-02-29'), false);
+    assert.equal(isValidIsoDate('1900-02-29'), false);
     assert.equal(isValidIsoDate('2026-04-31'), false);
     assert.equal(isValidIsoDate('2026-13-01'), false);
     assert.equal(isValidIsoDate('2026-01-05T00:00:00Z'), false);
@@ -125,11 +136,20 @@ describe('territories & 4D interval algebra', () => {
     assert.equal(diffDaysIso('2024-02-28', '2024-03-01'), 2);
     assert.equal(diffDaysIso('2026-02-28', '2026-03-01'), 1);
 
-    // Exact 23:59:59.999Z end-of-day boundary vs next-day 00:00:00.000Z
     const jan14End = isoDateEndOfDayMs('2026-01-14');
     const jan15Start = isoDateStartOfDayMs('2026-01-15');
     assert.equal(jan14End, Date.parse('2026-01-14T23:59:59.999Z'));
     assert.equal(jan15Start - jan14End, 1);
+  });
+
+  it('round-trips UTC day numbers cleanly across leap years and throws on non-integers', () => {
+    for (const d of ['2024-02-29', '2025-12-31', '2026-01-01', '2026-01-14', '2028-02-29']) {
+      assert.equal(dayNumberToIsoDate(isoDateToDayNumber(d)), d);
+    }
+    assert.throws(() => isoDateToDayNumber('2026-02-29'), /Invalid ISO/);
+    assert.throws(() => addDaysToIsoDate('2026-01-05', 1.5), /integer/);
+    assert.equal(compareIsoDates('2026-01-10', '2026-01-14') < 0, true);
+    assert.equal(compareIsoDates('2026-01-14', '2026-01-14'), 0);
   });
 
   it('merges overlapping and directly adjacent multi-grant intervals with zero gaps', () => {
@@ -159,7 +179,6 @@ describe('territories & 4D interval algebra', () => {
   });
 
   it('detects 1-day gaps in multi-grant unions, expired windows, and not-yet-active windows', () => {
-    // 1-day gap on 2026-01-11
     const gapped = evaluateIntervalUnionCoverage(
       [
         { grantId: 'g1', validFromIso: '2026-01-01', validUntilIso: '2026-01-10' },
@@ -173,7 +192,6 @@ describe('territories & 4D interval algebra', () => {
     assert.equal(gapped.failureKind, 'WINDOW_EXPIRED');
     assert.equal(gapped.effectiveValidUntilIso, '2026-01-10');
 
-    // Window starts before grant activates
     const future = evaluateIntervalUnionCoverage(
       [{ grantId: 'g1', validFromIso: '2026-01-10', validUntilIso: '2026-01-31' }],
       '2026-01-05',
@@ -184,7 +202,6 @@ describe('territories & 4D interval algebra', () => {
     assert.equal(future.failureKind, 'WINDOW_NOT_YET_ACTIVE');
     assert.equal(future.effectiveValidFromIso, '2026-01-10');
 
-    // Leap-day span across 2024-02-29
     const leap = evaluateIntervalUnionCoverage(
       [
         { grantId: 'g1', validFromIso: '2024-02-25', validUntilIso: '2024-02-28' },
@@ -194,9 +211,49 @@ describe('territories & 4D interval algebra', () => {
       '2024-03-02',
     );
     assert.equal(leap.covered, false);
-    assert.equal(leap.uncoveredDays, 1); // 2024-02-29 is missing!
+    assert.equal(leap.uncoveredDays, 1);
+  });
 
+  it('handles single-day exact boundary launches (start == end == grant end)', () => {
+    const exactBoundary = evaluateIntervalUnionCoverage(
+      [{ grantId: 'g1', validFromIso: '2026-01-14', validUntilIso: '2026-01-14' }],
+      '2026-01-14',
+      '2026-01-14',
+    );
+    assert.equal(exactBoundary.covered, true);
+    assert.equal(exactBoundary.requiredDays, 1);
+    assert.equal(exactBoundary.coveredDays, 1);
+
+    const oneDayPast = evaluateIntervalUnionCoverage(
+      [{ grantId: 'g1', validFromIso: '2026-01-01', validUntilIso: '2026-01-14' }],
+      '2026-01-15',
+      '2026-01-15',
+    );
+    assert.equal(oneDayPast.covered, false);
+    assert.equal(oneDayPast.uncoveredDays, 1);
+    assert.equal(oneDayPast.failureKind, 'WINDOW_EXPIRED');
+  });
+
+  it('fails closed on inverted or malformed grant and required date intervals', () => {
+    const invertedReq = evaluateIntervalUnionCoverage(
+      [{ grantId: 'g1', validFromIso: '2026-01-01', validUntilIso: '2026-01-31' }],
+      '2026-01-20',
+      '2026-01-10',
+    );
+    assert.equal(invertedReq.covered, false);
+
+    const invertedGrant = evaluateIntervalUnionCoverage(
+      [{ grantId: 'bad', validFromIso: '2026-01-20', validUntilIso: '2026-01-10' }],
+      '2026-01-12',
+      '2026-01-15',
+    );
+    assert.equal(invertedGrant.covered, false);
+    assert.equal(invertedGrant.mergedIntervals.length, 0);
+  });
+
+  it('checks inclusive date interval overlap boundaries accurately', () => {
     assert.equal(dateIntervalsOverlap('2026-01-01', '2026-01-10', '2026-01-10', '2026-01-20'), true);
     assert.equal(dateIntervalsOverlap('2026-01-01', '2026-01-10', '2026-01-11', '2026-01-20'), false);
+    assert.equal(dateIntervalsOverlap('2026-02-29', '2026-03-01', '2026-02-28', '2026-03-01'), false);
   });
 });
