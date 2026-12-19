@@ -219,14 +219,18 @@ export function OnboardingView({
 
           <div className="rw-field">
             <span className="rw-label">3. Native Jira Workflow Clearance Gate</span>
-            <label className="rw-check-item">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoWireGate}
+              className="rw-check-item"
+              onClick={() => setAutoWireGate((prev) => !prev)}
+            >
               <span>Auto-wire rw-clearance-gate onto Launch Approval transition</span>
-              <input
-                type="checkbox"
-                checked={autoWireGate}
-                onChange={(e) => setAutoWireGate(e.target.checked)}
-              />
-            </label>
+              <span className={`rw-badge ${autoWireGate ? 'rw-badge-cleared' : 'rw-badge-neutral'}`}>
+                {autoWireGate ? 'Enabled' : 'Fallback Only'}
+              </span>
+            </button>
             <span className="rw-muted">
               {autoWireGate
                 ? 'Auto-wires fail-closed Jira Expression validator; falls back gracefully to real-time DRIFT_DETECTED alarms for non-admin users.'

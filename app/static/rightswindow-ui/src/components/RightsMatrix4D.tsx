@@ -24,6 +24,11 @@ import {
 const MATRIX_TERRITORIES: Territory[] = ['US', 'UK', 'EU', 'DACH', 'APAC'];
 const MATRIX_CHANNELS: Channel[] = ['PAID_SOCIAL', 'WEB', 'BROADCAST', 'PRINT', 'OOH'];
 
+function truncateSvgText(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
 interface MatrixBucket {
   launch: CampaignLaunch;
   cell: MatrixCellStatus;
@@ -296,11 +301,17 @@ export function RightsMatrix4D({
                             <span className="rw-cell-meta">
                               {!primary.effectiveCleared && primary.isSlippedBlocked
                                 ? `AUD-12 exp ${formatShortDate(primary.cell.earliestExpiryIso)}`
-                                : shiftedHeadroom !== null
-                                  ? shiftedHeadroom < 0
-                                    ? `Overdue ${Math.abs(shiftedHeadroom)}d (${formatShortDate(primary.cell.earliestExpiryIso)})`
-                                    : `${shiftedHeadroom}d headroom (${formatShortDate(primary.cell.earliestExpiryIso)})`
-                                  : 'Fail-closed hold'}
+                                : !primary.effectiveCleared &&
+                                    primary.effectiveState === 'UNKNOWN_MISSING_RELEASE'
+                                  ? 'Fail-closed release hold'
+                                  : !primary.effectiveCleared &&
+                                      primary.effectiveState === 'BLOCKED_EXCLUSIVITY'
+                                    ? 'Competitor exclusivity hold'
+                                    : shiftedHeadroom !== null
+                                      ? shiftedHeadroom < 0
+                                        ? `Overdue ${Math.abs(shiftedHeadroom)}d (${formatShortDate(primary.cell.earliestExpiryIso)})`
+                                        : `${shiftedHeadroom}d headroom (${formatShortDate(primary.cell.earliestExpiryIso)})`
+                                      : 'Fail-closed hold'}
                             </span>
                           </button>
                         </td>
@@ -492,7 +503,7 @@ export function RightsMatrix4D({
                   >
                     <rect x="0" y="0" width="234" height={pos.h} rx="6" className={boxClass} />
                     <text x="10" y="17" className="rw-svg-title">
-                      {code} · {launch.name.slice(0, 21)}
+                      {code} · {truncateSvgText(launch.name, 23)}
                     </text>
                     <text x="10" y="33" className="rw-svg-sub">
                       {formatUsd(launch.mediaBudgetUsd)} · {formatClearanceShort(effState)}
@@ -524,7 +535,7 @@ export function RightsMatrix4D({
                       {deliv.code}
                     </text>
                     <text x="10" y="34" className="rw-svg-sub">
-                      {deliv.name.slice(0, 30)}
+                      {truncateSvgText(deliv.name, 32)}
                     </text>
                   </g>
                 );
@@ -576,7 +587,7 @@ export function RightsMatrix4D({
                   >
                     <rect x="0" y="0" width="234" height={pos.h} rx="5" className={boxClass} />
                     <text x="9" y="14" className="rw-svg-title">
-                      {asset.code} · {asset.name.slice(0, 22)}
+                      {asset.code} · {truncateSvgText(asset.name, 24)}
                     </text>
                     <text x="9" y="27" className="rw-svg-sub">
                       {metaLabel}

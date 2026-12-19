@@ -114,14 +114,22 @@ export function GadgetView({
               </select>
             </div>
 
-            <label className="rw-check-item">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showExpiringBreakdown}
+              className="rw-check-item"
+              onClick={() => setShowExpiringBreakdown((prev) => !prev)}
+            >
               <span>Show tight-window expiring licenses &amp; exclusivity indicators</span>
-              <input
-                type="checkbox"
-                checked={showExpiringBreakdown}
-                onChange={(e) => setShowExpiringBreakdown(e.target.checked)}
-              />
-            </label>
+              <span
+                className={`rw-badge ${
+                  showExpiringBreakdown ? 'rw-badge-cleared' : 'rw-badge-neutral'
+                }`}
+              >
+                {showExpiringBreakdown ? 'Visible' : 'Hidden'}
+              </span>
+            </button>
 
             {savedNotice && (
               <div className="rw-roi-banner" role="status" data-testid="gadget-edit-saved">

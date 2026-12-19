@@ -30,12 +30,17 @@ export interface LaunchTimelineSvgProps {
   onComputeSwap: () => void;
 }
 
-const LEFT_LABEL_WIDTH = 216;
-const RIGHT_PADDING = 24;
+const LEFT_LABEL_WIDTH = 244;
+const RIGHT_PADDING = 28;
 const SVG_WIDTH = 880;
 const TRACK_WIDTH = SVG_WIDTH - LEFT_LABEL_WIDTH - RIGHT_PADDING;
 const ROW_HEIGHT = 44;
 const TOP_HEADER = 52;
+
+function truncateLabel(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, maxLen - 1).trimEnd()}…`;
+}
 
 export function LaunchTimelineSvg({
   snapshot,
@@ -184,7 +189,7 @@ export function LaunchTimelineSvg({
             <span className="rw-label">Anchor:</span>
             <select
               id="rw-slip-anchor-select"
-              className="rw-select"
+              className="rw-select rw-stepper-select"
               value={anchorLaunchId}
               onChange={(e) => onSlipChange(e.target.value, slipDays)}
             >
@@ -233,14 +238,16 @@ export function LaunchTimelineSvg({
             Reset
           </button>
 
-          <label className="rw-row-wrap">
-            <input
-              type="checkbox"
-              checked={cascadeDependents}
-              onChange={(e) => onToggleCascade(e.target.checked)}
-            />
-            <span className="rw-secondary">Cascade wave</span>
-          </label>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={cascadeDependents}
+            className={`rw-switch-btn${cascadeDependents ? ' rw-switch-btn-on' : ''}`}
+            onClick={() => onToggleCascade(!cascadeDependents)}
+          >
+            <span className={`rw-dot ${cascadeDependents ? 'rw-dot-cleared' : 'rw-dot-expiring'}`} />
+            <span>Cascade wave: {cascadeDependents ? 'On' : 'Off'}</span>
+          </button>
         </div>
       </div>
 
@@ -283,6 +290,7 @@ export function LaunchTimelineSvg({
             {/* Vertical Date Grid & Tick Labels */}
             {timelineDomain.tickDates.map((iso) => {
               const x = dateToX(iso);
+              const showLabel = x <= SVG_WIDTH - 48;
               return (
                 <g key={iso}>
                   <line
@@ -292,9 +300,11 @@ export function LaunchTimelineSvg({
                     y2={svgHeight - 10}
                     className="rw-tl-grid-line"
                   />
-                  <text x={x + 2} y={TOP_HEADER - 16} className="rw-tl-date-label">
-                    {formatShortDate(iso)}
-                  </text>
+                  {showLabel && (
+                    <text x={x + 2} y={TOP_HEADER - 16} className="rw-tl-date-label">
+                      {formatShortDate(iso)}
+                    </text>
+                  )}
                 </g>
               );
             })}
@@ -348,7 +358,7 @@ export function LaunchTimelineSvg({
                     className="rw-svg-title"
                     onClick={() => onSelectLaunch(launch.id)}
                   >
-                    {code} · {launch.name.slice(0, 19)}
+                    {code} · {truncateLabel(launch.name, 25)}
                   </text>
                   <text x="14" y={rowY + 32} className="rw-svg-sub">
                     {formatUsd(launch.mediaBudgetUsd)} · {formatShortDate(effStart)} –{' '}

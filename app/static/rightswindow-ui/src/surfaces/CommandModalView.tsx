@@ -214,17 +214,22 @@ export function CommandModalView({
                 </div>
               </div>
 
-              <label className="rw-check-item">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={cascade}
+                className="rw-check-item"
+                onClick={() => {
+                  const next = !cascade;
+                  setCascade(next);
+                  runSlip(selectedLaunchId, slipDays, next);
+                }}
+              >
                 <span>Cascade schedule slip to dependent regional launches</span>
-                <input
-                  type="checkbox"
-                  checked={cascade}
-                  onChange={(e) => {
-                    setCascade(e.target.checked);
-                    runSlip(selectedLaunchId, slipDays, e.target.checked);
-                  }}
-                />
-              </label>
+                <span className={`rw-badge ${cascade ? 'rw-badge-cleared' : 'rw-badge-neutral'}`}>
+                  {cascade ? 'On' : 'Off'}
+                </span>
+              </button>
 
               {slipResult && (
                 <div className="rw-cert-box">
