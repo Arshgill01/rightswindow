@@ -103,7 +103,7 @@ export function RiderAuditPanel({
                 Extracted 4D Amendment Deltas ({amendments.length} Structured Clauses)
               </span>
               <span className="rw-muted">
-                Extracted identically by Rovo Clearance Officer or Claude Code MCP
+                Extracted identically by RightsWindow Campaign Advisor or Claude Code MCP
               </span>
             </div>
 

@@ -623,13 +623,13 @@ export function RightsStudio({
     clearanceSummary.launchEvaluations[selectedLaunch.id] ??
     Object.values(clearanceSummary.launchEvaluations)[0];
 
-  // Top Command Rail Readiness Pill logic
+  // Top Command Rail Readiness Pill logic (total campaign risk including pre-existing + slip blocks)
   const hasSlipTripwire = Boolean(slipDays !== 0 && (slipResult?.newlyBlockedLaunchIds.length ?? 0) > 0);
   const topRiskUsd = hasSlipTripwire
-    ? slipResult!.newlyExposedMediaUsd
+    ? slipResult!.totalMediaAtRiskUsd
     : clearanceSummary.mediaAtRiskUsd;
   const topBlockedCount = hasSlipTripwire
-    ? slipResult!.newlyBlockedLaunchIds.length
+    ? slipResult!.newlyBlockedLaunchIds.length + slipResult!.alreadyBlockedLaunchIds.length
     : clearanceSummary.blockedLaunchCount;
 
   return (
@@ -912,9 +912,9 @@ export function RightsStudio({
 
       {/* Standalone Rovo Prompt Drawer when outside Jira host */}
       {rovoDrawerPrompt && (
-        <div className="rw-story-banner" role="region" aria-label="Rovo Clearance Officer Prompt">
+        <div className="rw-story-banner" role="region" aria-label="RightsWindow Campaign Advisor Prompt">
           <div className="rw-story-text">
-            <strong>Rovo Clearance Officer Prompt Ready:</strong>
+            <strong>RightsWindow Campaign Advisor Prompt Ready:</strong>
             <code className="rw-mono">{rovoDrawerPrompt}</code>
           </div>
           <div className="rw-row-wrap">
@@ -924,7 +924,7 @@ export function RightsStudio({
               onClick={() => {
                 navigator.clipboard?.writeText(rovoDrawerPrompt).catch(() => {});
                 setRovoDrawerPrompt(null);
-                setStatusMessage('Copied Rovo Clearance Officer prompt to clipboard.');
+                setStatusMessage('Copied RightsWindow Campaign Advisor prompt to clipboard.');
               }}
             >
               Copy Prompt

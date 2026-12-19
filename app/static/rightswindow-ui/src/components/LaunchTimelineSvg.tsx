@@ -310,6 +310,17 @@ export function LaunchTimelineSvg({
               );
             })}
 
+            {/* Vertical Legal Tripwire Guide Line (painted behind bars so bar text stays crisp) */}
+            {tripwireX !== null && (
+              <line
+                x1={tripwireX}
+                y1={22}
+                x2={tripwireX}
+                y2={svgHeight - 6}
+                className="rw-tl-tripwire-line"
+              />
+            )}
+
             {/* Launch Rows & Draggable Bars */}
             {snapshot.launches.map((launch, index) => {
               const rowY = TOP_HEADER + index * ROW_HEIGHT;
@@ -453,16 +464,9 @@ export function LaunchTimelineSvg({
                 );
               })}
 
-            {/* Bright Vertical Legal Tripwire Line (e.g. AUD-12 Expiry: Jan 14) */}
+            {/* Bright Top Legal Tripwire Header Pill (e.g. AUD-12 Expiry: Jan 14) */}
             {tripwireX !== null && (
               <g data-testid="timeline-tripwire-marker">
-                <line
-                  x1={tripwireX}
-                  y1={18}
-                  x2={tripwireX}
-                  y2={svgHeight - 6}
-                  className="rw-tl-tripwire-line"
-                />
                 <rect
                   x={Math.min(SVG_WIDTH - 178, Math.max(LEFT_LABEL_WIDTH, tripwireX - 84))}
                   y="3"

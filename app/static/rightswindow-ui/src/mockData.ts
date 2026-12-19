@@ -2832,7 +2832,7 @@ export async function invokeStandaloneMock<M extends ResolverMethodName>(
         mediaProtectedUsd,
         pinnedSnapshotRevision: rec.snapshot.revision,
         stagedByAccountId: CURRENT_USER.accountId,
-        stagedByDisplayName: 'Rovo / MCP Clearance Officer',
+        stagedByDisplayName: 'RightsWindow Campaign Advisor / MCP',
         stagedAtIso: new Date().toISOString(),
       };
       rec.stagedDrafts.unshift(draft);
