@@ -6,9 +6,18 @@ import {
   applyThemeToDocument,
   callResolver,
   initializeRuntimeContext,
+  saveStudioHandoff,
   type RuntimeContextInfo,
+  type StudioHandoffState,
   type ThemeMode,
 } from './bridge';
+import { McpConnectModal } from './components/McpConnectModal';
+import { OnboardingView } from './components/OnboardingView';
+import { AutomationConfigView } from './surfaces/AutomationConfigView';
+import { CommandModalView } from './surfaces/CommandModalView';
+import { GadgetView } from './surfaces/GadgetView';
+import { IssueContextView } from './surfaces/IssueContextView';
+import { IssuePanelView } from './surfaces/IssuePanelView';
 import { RightsStudio } from './surfaces/RightsStudio';
 import './styles.css';
 
@@ -17,6 +26,9 @@ function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapResponse | null>(null);
   const [theme, setTheme] = useState<ThemeMode>('light');
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [seedModalOpen, setSeedModalOpen] = useState(false);
+  const [mcpModalOpen, setMcpModalOpen] = useState(false);
 
   const loadBootstrap = useCallback(
     async (ctx: RuntimeContextInfo, campaignId?: Id) => {
@@ -65,6 +77,26 @@ function App() {
     applyThemeToDocument(next);
   };
 
+  const handleStandaloneNavigateToStudio = useCallback(
+    async (handoff: StudioHandoffState) => {
+      if (!runtime) return;
+      saveStudioHandoff(handoff);
+      const url = new URL(window.location.href);
+      url.searchParams.set('surface', 'studio');
+      url.searchParams.delete('moduleKey');
+      url.searchParams.delete('entryPoint');
+      window.history.pushState({}, '', url.toString());
+      const nextCtx: RuntimeContextInfo = {
+        ...runtime,
+        surface: 'studio',
+        moduleKey: 'rightswindow-studio',
+      };
+      setRuntime(nextCtx);
+      await loadBootstrap(nextCtx, handoff.campaignId);
+    },
+    [runtime, loadBootstrap],
+  );
+
   if (loadError) {
     return (
       <main className="rw-surface-container">
@@ -100,14 +132,161 @@ function App() {
     );
   }
 
+  let surfaceElement: React.ReactNode;
+
+  switch (runtime.surface) {
+    case 'issue-panel':
+      surfaceElement = (
+        <IssuePanelView
+          bootstrap={bootstrap}
+          issueKey={runtime.issueKey}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          onNavigateStandalone={handleStandaloneNavigateToStudio}
+        />
+      );
+      break;
+
+    case 'issue-context':
+      surfaceElement = (
+        <IssueContextView
+          bootstrap={bootstrap}
+          issueKey={runtime.issueKey}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          onNavigateStandalone={handleStandaloneNavigateToStudio}
+        />
+      );
+      break;
+
+    case 'gadget':
+      surfaceElement = (
+        <GadgetView
+          bootstrap={bootstrap}
+          isEditMode={false}
+          initialConfig={runtime.gadgetConfig}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          onNavigateStandalone={handleStandaloneNavigateToStudio}
+        />
+      );
+      break;
+
+    case 'gadget-edit':
+      surfaceElement = (
+        <GadgetView
+          bootstrap={bootstrap}
+          isEditMode={true}
+          initialConfig={runtime.gadgetConfig}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          onNavigateStandalone={handleStandaloneNavigateToStudio}
+        />
+      );
+      break;
+
+    case 'cmd-slip':
+      surfaceElement = (
+        <CommandModalView
+          mode="slip"
+          bootstrap={bootstrap}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          onNavigateStandalone={handleStandaloneNavigateToStudio}
+        />
+      );
+      break;
+
+    case 'cmd-audit':
+      surfaceElement = (
+        <CommandModalView
+          mode="audit"
+          bootstrap={bootstrap}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          onNavigateStandalone={handleStandaloneNavigateToStudio}
+        />
+      );
+      break;
+
+    case 'automation-config':
+      surfaceElement = (
+        <AutomationConfigView
+          initialActionKey={runtime.automationActionKey}
+          initialConfig={runtime.automationConfig}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+        />
+      );
+      break;
+
+    case 'project-studio':
+    case 'studio':
+    default:
+      if (!bootstrap.activeCampaign && bootstrap.campaigns.length === 0) {
+        surfaceElement = (
+          <OnboardingView
+            isModal={false}
+            onSeeded={async (cid) => {
+              const url = new URL(window.location.href);
+              if (url.searchParams.get('empty') === '1') {
+                url.searchParams.delete('empty');
+                window.history.replaceState({}, '', url.toString());
+              }
+              await loadBootstrap(runtime, cid);
+            }}
+          />
+        );
+      } else {
+        surfaceElement = (
+          <RightsStudio
+            bootstrap={bootstrap}
+            projectKeyScope={
+              runtime.surface === 'project-studio'
+                ? runtime.projectKey ?? bootstrap.activeCampaign?.snapshot.projectKey
+                : undefined
+            }
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+            onRefreshBootstrap={(cid) => loadBootstrap(runtime, cid)}
+            onOpenSeedModal={() => setSeedModalOpen(true)}
+            onOpenMcpModal={() => setMcpModalOpen(true)}
+          />
+        );
+      }
+      break;
+  }
+
   return (
-    <RightsStudio
-      bootstrap={bootstrap}
-      projectKeyScope={runtime.surface === 'project-studio' ? runtime.projectKey : undefined}
-      theme={theme}
-      onToggleTheme={handleToggleTheme}
-      onRefreshBootstrap={(cid) => loadBootstrap(runtime, cid)}
-    />
+    <>
+      {surfaceElement}
+
+      {seedModalOpen && (
+        <OnboardingView
+          isModal={true}
+          activeCampaignId={bootstrap.activeCampaign?.snapshot.campaignId}
+          onClose={() => setSeedModalOpen(false)}
+          onSeeded={async (cid) => {
+            await loadBootstrap(runtime, cid);
+          }}
+          onResetComplete={async () => {
+            await loadBootstrap(runtime);
+          }}
+        />
+      )}
+
+      {mcpModalOpen && (
+        <McpConnectModal
+          mcpEndpointUrl={bootstrap.mcpEndpointUrl}
+          appAri={bootstrap.appAri}
+          activeCampaignId={bootstrap.activeCampaign?.snapshot.campaignId}
+          onClose={() => setMcpModalOpen(false)}
+          onDraftStaged={async () => {
+            await loadBootstrap(runtime, bootstrap.activeCampaign?.snapshot.campaignId);
+          }}
+        />
+      )}
+    </>
   );
 }
 
