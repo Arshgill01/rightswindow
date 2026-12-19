@@ -1,6 +1,8 @@
 # RightsWindow — Deterministic 4D Campaign Asset-Rights, Exclusivity & Launch-Slip Blocker Engine for Jira
 
 - **Codegeist 2026 Categories:** **Apps for Business Teams ($15,000)** + **Best App with Atlassian MCP ($1,500)**
+- **Live Production Install Link:** `[External Sharing Install Link]` (`https://developer.atlassian.com/console/install/d5449982-8f49-4701-801b-8834c0311467?signature=...`)
+- **Demo Video (<5:00):** `[Demo Video YouTube URL]`
 - **Forge App ARI:** `ari:cloud:ecosystem::app/d5449982-8f49-4701-801b-8834c0311467`
 - **Forge Remote MCP Endpoint:** `https://mcp.atlassian.com/forge/d5449982-8f49-4701-801b-8834c0311467`
 - **Platform Posture:** Node.js `24.x` (`arm64`) · React 19 + Vite 6 Custom UI · **7 Jira-only scopes** · **0 external network egress** (`Runs on Atlassian` eligible) · **$0 paid LLM keys**
@@ -24,7 +26,7 @@ When a regional launch slips by **+6 days (`Jan 10 -> Jan 16`)** or an agency co
 1. **Drag-to-Slip Tripwire Simulation:** Drag `MKT-104 Germany Paid Social` right by **+6 days (`Jan 10 -> Jan 16`)**. Downstream dependency propagation shifts all 4 synced EMEA launches (`MKT-103..106`), snapping a crimson legal tripwire across `AUD-12` (`EU/UK/DACH Paid Social expires Jan 14 < Jan 16`) and flagging **`$1.4M MEDIA AT RISK · 4 EMEA LAUNCHES BLOCKED`**.
 2. **Native Fail-Closed Jira Enforcement:** `rw-clearance-gate` (`jira:workflowValidator`) reads `com.rightswindow.clearance` directly in Jira Expressions (`new Date(gate.earliestExpiryMs) <= new Date()`) and blocks launch-approval transitions whenever any 4D slice is expired, unlicensed, clashing with competitor exclusivity, or missing a signed talent release (`UNKNOWN_MISSING_RELEASE`).
 3. **Exact Branch-and-Bound Minimum-Cost Swap (`1,167x ROI`):** Clicking **Compute Min-Cost Swap** runs exact Branch-and-Bound optimization across the pre-cleared backup pool, proving `AUD-12 -> AUD-19 ($1,200)` restores all 4 EMEA launches and protects **`$1,400,000` (`1,167x ROI`)**, displayed side-by-side against the `$0`-fee Territory/Channel Carve-Out (`$1.4M` media reach sacrificed).
-4. **Rovo Clearance Officer & OAuth 2.1 Atlassian MCP (`rovo:mcp`):** Paste an unstructured 3-paragraph agency amendment email in **Atlassian Rovo** or connect **Claude Code / Cursor / Codex CLI** directly to `https://mcp.atlassian.com/forge/d5449982-8f49-4701-801b-8834c0311467`. The agent extracts structured 4D amendment clauses, invokes deterministic blast-radius and swap solvers, and stages a human-reviewable remediation draft into RightsWindow Studio.
+4. **RightsWindow Campaign Advisor & OAuth 2.1 Atlassian MCP (`rovo:mcp`):** Paste an unstructured 3-paragraph agency amendment email in **Atlassian Rovo** (**RightsWindow Campaign Advisor**) or connect **Claude Code / Cursor / Codex CLI** directly to `https://mcp.atlassian.com/forge/d5449982-8f49-4701-801b-8834c0311467`. The agent extracts structured 4D amendment clauses, invokes deterministic blast-radius and swap solvers, and stages a human-reviewable remediation draft into RightsWindow Studio.
 
 ---
 
@@ -42,8 +44,8 @@ When a regional launch slips by **+6 days (`Jan 10 -> Jan 16`)** or an agency co
 4. When finished, click **More -> Reset Demo Site (`<4s`)** to cleanly remove `[RightsWindow Example]` tickets (preserving any ticket containing human non-receipt comments) and garbage-collect all storage records.
 
 ### Step B — Connect External MCP Clients (`rovo:mcp`) in `<90s`
-1. **Enable Atlassian Rovo MCP Server:** In `admin.atlassian.com` -> Select Organization -> **Apps -> AI settings -> Rovo MCP server**, enable external MCP access for installed Forge apps.
-2. **Verify Per-User Consent:** In RightsWindow Studio, open **More -> MCP Connect Console** and click **Verify User Consent** (confirms caller-scoped `asUser()` access).
+1. **Expose RightsWindow MCP Tools on Your Jira Site:** Open `admin.atlassian.com → Apps → Sites → <your-site> → Connected apps → RightsWindow → Details → Tools → Expose tools to MCP-compatible apps` (installed Forge `rovo:mcp` tools default to OFF per site until enabled here).
+2. **Verify Per-User Consent:** In RightsWindow Studio, click **MCP** in the top bar (or **More → MCP Connect Console**) and click **Verify User Consent** (confirms caller-scoped `asUser()` access).
 3. **Add the Remote MCP Endpoint** (`https://mcp.atlassian.com/forge/d5449982-8f49-4701-801b-8834c0311467`):
 
 **Claude Code CLI:**
@@ -85,7 +87,7 @@ codex mcp add rightswindow --url "https://mcp.atlassian.com/forge/d5449982-8f49-
 | `jira:workflowValidator` | `rw-clearance-gate` | Fail-closed Jira Expression validator blocking launch transitions on expired, unlicensed, unsigned, or exclusivity-clashing assets |
 | `jira:entityProperty` + `jira:jqlFunction` (x2) | `com.rightswindow.clearance`, `rightsBlockedLaunches()`, `rightsUsingAsset("AUD-12")` | 8 indexed JQL search aliases (`rwClearanceState`, `rwMediaAtRiskUsd`, `rwHasExclusivityClash`, etc.) + custom JQL functions |
 | `trigger` | `rightswindow-issue-updated-trigger` | Real-time `avi:jira:updated:issue` due-date slip & unverified status transition drift detector (`ignoreSelf: true`) |
-| `rovo:agent` + `rovo:skill` + `rovo:mcp` | `rightswindow-clearance-officer`, `rightswindow-mcp` | 8 shared deterministic tools serving internal Atlassian Rovo and external OAuth 2.1 MCP clients identically |
+| `rovo:agent` + `rovo:skill` + `rovo:mcp` | `rightswindow-clearance-officer` (**RightsWindow Campaign Advisor**), `rightswindow-mcp` | 8 shared deterministic tools serving internal Atlassian Rovo (**RightsWindow Campaign Advisor**) and external OAuth 2.1 MCP clients identically |
 
 ---
 

@@ -205,3 +205,25 @@ export function IconExternal({ size = 13, className }: IconProps) {
     </svg>
   );
 }
+
+export function IconMcpPlug({ size = 13, className }: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width={size}
+      height={size}
+      viewBox="0 0 20 20"
+      fill="none"
+      className={className}
+      aria-hidden="true"
+    >
+      <path
+        d="M7 3.5V7.5M13 3.5V7.5M5 7.5H15V10.5C15 13.26 12.76 15.5 10 15.5C7.24 15.5 5 13.26 5 10.5V7.5ZM10 15.5V17.8"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}

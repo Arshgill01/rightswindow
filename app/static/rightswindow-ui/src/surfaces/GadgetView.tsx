@@ -244,7 +244,9 @@ export function GadgetView({
               <span className="rw-kicker">SHA-256 Ledger</span>
               <span className="rw-kpi-value">Verified</span>
               <span className="rw-muted rw-mono">
-                {activeEventCount} events · {primaryHeadHash.slice(0, 10)}...
+                {visibleCampaigns.length > 1
+                  ? `Active ledger · ${activeEventCount} events · ${primaryHeadHash.slice(0, 8)}...`
+                  : `${activeEventCount} events · ${primaryHeadHash.slice(0, 10)}...`}
               </span>
             </div>
           </div>

@@ -5,6 +5,7 @@ import type {
   ClearanceState,
   Id,
   IsoDate,
+  MinCostSwapPlan,
   SlipSimulationResult,
 } from '../../../../src/domain/rightswindow/types';
 import {
@@ -12,6 +13,7 @@ import {
   daysBetweenIso,
   formatShortDate,
   formatUsd,
+  formatUsdExact,
   getClearanceTone,
 } from '../utils/formatters';
 import { IconSwap, IconTripwire } from './Icons';
@@ -24,18 +26,22 @@ export interface LaunchTimelineSvgProps {
   slipDays: number;
   cascadeDependents: boolean;
   slipResult: SlipSimulationResult | null;
+  computedSwapPlan?: MinCostSwapPlan | null;
+  busy?: boolean;
+  isReplayMode?: boolean;
   onSelectLaunch: (launchId: Id) => void;
   onSlipChange: (anchorLaunchId: Id, nextSlipDays: number) => void;
   onToggleCascade: (cascade: boolean) => void;
   onComputeSwap: () => void;
+  onApplySwap?: (plan: MinCostSwapPlan) => void;
 }
 
-const LEFT_LABEL_WIDTH = 244;
+const LEFT_LABEL_WIDTH = 248;
 const RIGHT_PADDING = 28;
-const SVG_WIDTH = 880;
+const SVG_WIDTH = 920;
 const TRACK_WIDTH = SVG_WIDTH - LEFT_LABEL_WIDTH - RIGHT_PADDING;
-const ROW_HEIGHT = 44;
-const TOP_HEADER = 52;
+const ROW_HEIGHT = 35;
+const TOP_HEADER = 40;
 
 function truncateLabel(text: string, maxLen: number): string {
   if (text.length <= maxLen) return text;
@@ -50,10 +56,14 @@ export function LaunchTimelineSvg({
   slipDays,
   cascadeDependents,
   slipResult,
+  computedSwapPlan,
+  busy = false,
+  isReplayMode = false,
   onSelectLaunch,
   onSlipChange,
   onToggleCascade,
   onComputeSwap,
+  onApplySwap,
 }: LaunchTimelineSvgProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [dragState, setDragState] = useState<{
@@ -164,7 +174,7 @@ export function LaunchTimelineSvg({
     snapshot.launches.find((l) => l.id === anchorLaunchId) ?? snapshot.launches[0];
   const anchorCode = anchorLaunch ? anchorLaunch.jiraIssueKey || anchorLaunch.launchCode : 'MKT-104';
 
-  const svgHeight = TOP_HEADER + snapshot.launches.length * ROW_HEIGHT + 20;
+  const svgHeight = TOP_HEADER + snapshot.launches.length * ROW_HEIGHT + 10;
   const tripwireX =
     timelineDomain.tripwireIso &&
     timelineDomain.tripwireIso >= timelineDomain.minStart &&
@@ -174,6 +184,26 @@ export function LaunchTimelineSvg({
 
   const newlyBlockedCount = slipResult?.newlyBlockedLaunchIds.length ?? 0;
   const newlyExposedUsd = slipResult?.newlyExposedMediaUsd ?? 0;
+  const hasComputedSwap = Boolean(
+    computedSwapPlan &&
+      computedSwapPlan.bestSwapPlan.swaps.length > 0 &&
+      onApplySwap,
+  );
+  const computedSwapPairs = computedSwapPlan
+    ? computedSwapPlan.bestSwapPlan.swaps
+        .map((s) => `${s.fromAssetCode} → ${s.toAssetCode}`)
+        .join(', ')
+    : '';
+  const computedSwapCost = computedSwapPlan
+    ? formatUsdExact(computedSwapPlan.bestSwapPlan.totalSwapCostUsd)
+    : '';
+  const computedSwapSaved = computedSwapPlan
+    ? formatUsd(computedSwapPlan.bestSwapPlan.mediaProtectedUsd)
+    : '';
+  const computedSwapRoi =
+    computedSwapPlan?.bestSwapPlan.roiMultiple
+      ? `${computedSwapPlan.bestSwapPlan.roiMultiple.toLocaleString('en-US')}× ROI`
+      : '';
 
   return (
     <section className="rw-panel" aria-labelledby="rw-timeline-heading">
@@ -181,13 +211,13 @@ export function LaunchTimelineSvg({
         <div className="rw-panel-title-group">
           <span className="rw-kicker">Interactive Drag-to-Slip Schedule Simulator</span>
           <h2 id="rw-timeline-heading" className="rw-panel-title">
-            Regional Launch Flight Windows &amp; Rights Expiry Tripwires
+            Regional Launch Windows &amp; Expiry Tripwires
           </h2>
         </div>
 
         <div className="rw-stepper-controls" role="group" aria-label="Launch date slip controls">
           <label className="rw-row-wrap" htmlFor="rw-slip-anchor-select">
-            <span className="rw-label">Anchor:</span>
+            <span className="rw-sr-only">Anchor launch</span>
             <select
               id="rw-slip-anchor-select"
               className="rw-select rw-stepper-select"
@@ -261,18 +291,41 @@ export function LaunchTimelineSvg({
               <span>
                 {formatUsd(newlyExposedUsd)} MEDIA AT RISK · {newlyBlockedCount} LAUNCHES BLOCKED
               </span>
+              {hasComputedSwap && (
+                <span className="rw-tripwire-swap-pill" data-testid="timeline-swap-proven-pill">
+                  B&amp;B Optimal: {computedSwapPairs} ({computedSwapCost}
+                  {computedSwapRoi ? ` · ${computedSwapRoi}` : ''} vs{' '}
+                  {formatUsd(computedSwapPlan!.bestCarveOutPlan.totalMediaLossUsd)} Carve-Out)
+                </span>
+              )}
             </div>
             <div className="rw-tripwire-sub">{slipResult?.summary}</div>
           </div>
-          <button
-            type="button"
-            className="rw-btn rw-btn-emerald"
-            data-testid="timeline-compute-swap-btn"
-            onClick={onComputeSwap}
-          >
-            <IconSwap size={15} />
-            <span>Compute Min-Cost Swap</span>
-          </button>
+          {hasComputedSwap ? (
+            <button
+              type="button"
+              className="rw-btn rw-btn-emerald"
+              data-testid="timeline-apply-swap-btn"
+              disabled={busy || isReplayMode}
+              onClick={() => onApplySwap!(computedSwapPlan!)}
+            >
+              <IconSwap size={15} />
+              <span>
+                Apply {computedSwapCost} Swap (Save {computedSwapSaved})
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="rw-btn rw-btn-emerald"
+              data-testid="timeline-compute-swap-btn"
+              disabled={busy}
+              onClick={onComputeSwap}
+            >
+              <IconSwap size={15} />
+              <span>Compute Min-Cost Swap</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -296,13 +349,13 @@ export function LaunchTimelineSvg({
                 <g key={iso}>
                   <line
                     x1={x}
-                    y1={TOP_HEADER - 10}
+                    y1={TOP_HEADER - 6}
                     x2={x}
-                    y2={svgHeight - 10}
+                    y2={svgHeight - 6}
                     className="rw-tl-grid-line"
                   />
                   {showLabel && (
-                    <text x={x + 2} y={TOP_HEADER - 16} className="rw-tl-date-label">
+                    <text x={x + 2} y={TOP_HEADER - 11} className="rw-tl-date-label">
                       {formatShortDate(iso)}
                     </text>
                   )}
@@ -314,7 +367,7 @@ export function LaunchTimelineSvg({
             {tripwireX !== null && (
               <line
                 x1={tripwireX}
-                y1={22}
+                y1={20}
                 x2={tripwireX}
                 y2={svgHeight - 6}
                 className="rw-tl-tripwire-line"
@@ -358,7 +411,7 @@ export function LaunchTimelineSvg({
                     x="6"
                     y={rowY + 2}
                     width={SVG_WIDTH - 12}
-                    height={ROW_HEIGHT - 6}
+                    height={ROW_HEIGHT - 4}
                     rx="5"
                     className={isSelected ? 'rw-tl-row-bg-selected' : 'rw-tl-row-bg'}
                     onClick={() => onSelectLaunch(launch.id)}
@@ -366,13 +419,13 @@ export function LaunchTimelineSvg({
 
                   <text
                     x="14"
-                    y={rowY + 18}
+                    y={rowY + 15}
                     className="rw-svg-title"
                     onClick={() => onSelectLaunch(launch.id)}
                   >
-                    {code} · {truncateLabel(launch.name, 25)}
+                    {code} · {truncateLabel(launch.name, 26)}
                   </text>
-                  <text x="14" y={rowY + 32} className="rw-svg-sub">
+                  <text x="14" y={rowY + 28} className="rw-svg-sub">
                     {formatUsd(launch.mediaBudgetUsd)} · {formatShortDate(effStart)} –{' '}
                     {formatShortDate(effEnd)}
                   </text>
@@ -381,9 +434,9 @@ export function LaunchTimelineSvg({
                   {isShifted && (
                     <rect
                       x={baseX1}
-                      y={rowY + 8}
+                      y={rowY + 6}
                       width={baseX2 - baseX1}
-                      height={ROW_HEIGHT - 18}
+                      height={ROW_HEIGHT - 12}
                       rx="4"
                       className="rw-tl-bar-ghost"
                     />
@@ -418,22 +471,22 @@ export function LaunchTimelineSvg({
                   >
                     <rect
                       x={curX1}
-                      y={rowY + 8}
+                      y={rowY + 6}
                       width={barWidth}
-                      height={ROW_HEIGHT - 18}
+                      height={ROW_HEIGHT - 12}
                       rx="4"
                       className={barClass}
                     />
                     {barWidth > 62 && (
-                      <text x={curX1 + 8} y={rowY + 25} className="rw-tl-bar-text">
+                      <text x={curX1 + 8} y={rowY + 22} className="rw-tl-bar-text">
                         {code} {isShifted && slipDays > 0 ? `(+${slipDays}d)` : ''}
                       </text>
                     )}
                     <rect
                       x={curX2 - 7}
-                      y={rowY + 12}
+                      y={rowY + 10}
                       width="4"
-                      height={ROW_HEIGHT - 26}
+                      height={ROW_HEIGHT - 20}
                       rx="2"
                       className="rw-tl-handle"
                     />
@@ -469,15 +522,15 @@ export function LaunchTimelineSvg({
               <g data-testid="timeline-tripwire-marker">
                 <rect
                   x={Math.min(SVG_WIDTH - 178, Math.max(LEFT_LABEL_WIDTH, tripwireX - 84))}
-                  y="3"
+                  y="2"
                   width="172"
-                  height="19"
+                  height="18"
                   rx="4"
                   className="rw-tl-tripwire-pill"
                 />
                 <text
                   x={Math.min(SVG_WIDTH - 170, Math.max(LEFT_LABEL_WIDTH + 8, tripwireX - 76))}
-                  y="16"
+                  y="14"
                   className="rw-tl-tripwire-text"
                 >
                   {timelineDomain.tripwireLabel}

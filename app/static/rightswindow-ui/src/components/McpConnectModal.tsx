@@ -171,16 +171,19 @@ export function McpConnectModal({
         </div>
 
         <div className="rw-panel-body rw-stack-md">
-          {/* Step 1: Exact admin.atlassian.com toggle path */}
-          <div className="rw-cert-box">
+          {/* Step 1: Exact admin.atlassian.com per-site Forge tool exposure path */}
+          <div className="rw-cert-box" data-testid="mcp-step1-admin-path">
             <div className="rw-row-between">
-              <strong>Step 1 · Confirm Rovo MCP Server Toggle in Atlassian Admin</strong>
+              <strong>Step 1 · Expose Forge MCP Tools on Your Jira Site in Atlassian Admin</strong>
               <span className="rw-badge rw-badge-neutral">Zero API Keys · OAuth 2.1</span>
             </div>
             <div className="rw-secondary">
-              Open <code>admin.atlassian.com</code> → Select Organization →{' '}
-              <strong>Apps → AI settings → Rovo MCP server</strong> → Enable external MCP client
-              access for installed Forge apps (<code>{appAri}</code>).
+              Open{' '}
+              <strong>
+                <code>admin.atlassian.com</code> → Apps → Sites → &lt;your-site&gt; → Connected
+                apps → RightsWindow → Details → Tools → Expose tools to MCP-compatible apps
+              </strong>{' '}
+              (<code>{appAri}</code>).
             </div>
           </div>
 

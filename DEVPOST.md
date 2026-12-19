@@ -4,8 +4,12 @@
 - **Tagline:** Deterministic 4D campaign asset-rights clearance, launch-slip tripwire simulator, and minimum-cost asset swap engine for Jira Business Teams + Atlassian Rovo MCP.
 - **Primary Category:** **Apps for Business Teams ($15,000)**
 - **Bonus Prize Category:** **Best App with Atlassian MCP ($1,500)**
+- **Live Production Install Link:** `[External Sharing Install Link]` (`https://developer.atlassian.com/console/install/d5449982-8f49-4701-801b-8834c0311467?signature=...`)
+- **Demo Video (<5:00):** `[Demo Video YouTube URL]`
 - **Forge App ARI:** `ari:cloud:ecosystem::app/d5449982-8f49-4701-801b-8834c0311467`
 - **Atlassian Remote MCP URL:** `https://mcp.atlassian.com/forge/d5449982-8f49-4701-801b-8834c0311467`
+- **Rovo Agent Name:** `RightsWindow Campaign Advisor`
+- **Per-Site Atlassian Admin MCP Toggle:** `admin.atlassian.com → Apps → Sites → <your-site> → Connected apps → RightsWindow → Details → Tools → Expose tools to MCP-compatible apps`
 
 ---
 
@@ -33,7 +37,7 @@ We built **RightsWindow** so non-technical Marketing VPs, Brand Managers, and Le
 - **Drag-to-Slip Launch Timeline & Crimson Legal Tripwires:** Dragging `MKT-104 Germany Paid Social` right by **+6 days (`Jan 10 -> Jan 16`)** propagates the wave across dependent EMEA tickets (`MKT-103..106`), snapping a vertical `AUD-12 Expiry: Jan 14` tripwire and surfacing **`$1.4M MEDIA AT RISK · 4 EMEA LAUNCHES BLOCKED`**.
 - **Exact Branch-and-Bound Minimum-Cost Swap vs Territory Carve-Out:** Computes globally optimal pre-cleared backup asset substitutions (`AUD-12 -> AUD-19` for **`$1,200` saving `$1.4M` · `1,167x ROI`**) benchmarked side-by-side against `$0`-fee Territory/Channel Carve-Outs (`$1.4M` media reach lost).
 - **Fail-Closed Native Jira Workflow Enforcement (`rw-clearance-gate`):** Blocks Jira transitions natively via Jira Expressions whenever an asset is expired, unlicensed, clashing with competitor exclusivity, or missing a signed talent release (`UNKNOWN_MISSING_RELEASE`, e.g., unsigned APAC voiceover `VO-04` on `MKT-102`).
-- **Agency Rights Rider Red-Teaming via Rovo & Atlassian MCP (`rovo:mcp`):** Rovo Clearance Officer and external MCP clients extract structured 4D clauses from unstructured agency amendment emails, compute clause-by-clause dollar breakage, and stage human-confirmable remediation drafts into RightsWindow Studio.
+- **Agency Rights Rider Red-Teaming via Rovo & Atlassian MCP (`rovo:mcp`):** **RightsWindow Campaign Advisor** and external MCP clients extract structured 4D clauses from unstructured agency amendment emails, compute clause-by-clause dollar breakage, and stage human-confirmable remediation drafts into RightsWindow Studio.
 - **Browser-Verified SHA-256 Clearance Certificates & Time-Travel Replay:** Every evaluation emits a canonical `rw-cert-v1` SHA-256 certificate verified live in the browser via Web Crypto (`crypto.subtle.digest`), backed by an append-only SHA-256 hash chain with 1-click Time-Travel Replay (`#1..#4 <- LIVE NOW -> Slip Delta`) and offline Printable Clearance Packet (HTML/SVG) export.
 
 ---
@@ -43,7 +47,7 @@ We built **RightsWindow** so non-technical Marketing VPs, Brand Managers, and Le
 - **Pure-TypeScript 4D Domain Engine (`<4 ms` average pipeline latency):** Four zero-dependency solvers (`clearance.ts`, `simulator.ts`, `optimizer.ts`, `riderAudit.ts`) plus tamper-evident SHA-256 ledger (`ledger.ts`), verified against 500 seeded random 4D graphs and an independent brute-force enumeration oracle.
 - **Forge Node 24 Runtime & Custom Entities (`app.storage.entities`):** Optimistic-concurrency campaign heads (`rw-head`), append-only SHA-256 audit events (`rw-event`), idempotent command records (`rw-command`), and Jira property sync outbox (`rw-outbox`).
 - **Bespoke Editorial Broadcast & Legal Clearance UI (React 19 + Vite 6):** Custom `--rw-*` design system synced to Jira Light (`#F7F6F2`) and Dark (`#12161C`) themes across **7 Jira UI modules** (Global Studio, Project Studio, Issue Panel, Issue Context, Executive Risk Rollup Dashboard Gadget, `Cmd+K` Quick Modals, and Jira Automation Action Config), built with zero external CDN assets, zero inline styles, and zero external egress.
-- **Shared Deterministic Tool Plane (`rovo:agent` + `rovo:skill` + `rovo:mcp` + `automation:actionProvider`):** 8 Forge `action` definitions power Rovo Clearance Officer, external OAuth 2.1 MCP clients (`rovo:mcp`), and Jira Automation smart values (`{{getRightswindow*}}`) from a single caller-scoped (`asUser()`) security boundary.
+- **Shared Deterministic Tool Plane (`rovo:agent` + `rovo:skill` + `rovo:mcp` + `automation:actionProvider`):** 8 Forge `action` definitions power **RightsWindow Campaign Advisor**, external OAuth 2.1 MCP clients (`rovo:mcp`), and Jira Automation smart values (`{{getRightswindow*}}`) from a single caller-scoped (`asUser()`) security boundary.
 
 ---
 
@@ -65,7 +69,7 @@ One continuous narrative following **Maya Chen (Global Marketing & Rights Ops)**
   - Click `MKT-102 APAC Paid Social & Web` (`$1.5M`), blocked fail-closed by two distinct legal hazards: unsigned voiceover release (`VO-04`, `UNKNOWN_MISSING_RELEASE`) and `LOGO-07` `AUTOMOTIVE` competitor exclusivity clash.
   - Record `VO-04`'s countersigned talent release attestation and swap `LOGO-07 -> LOGO-11 ($0)` neutral badge — bringing all **6/6 global launches (`$4.8M`)** to 100% Emerald Cleared.
 - **`2:55 - 3:45` | External Claude Code MCP (`rovo:mcp`) + Rovo Agency Rider Red-Teaming:**
-  - Open **MCP Connect Console**, show the zero-key OAuth 2.1 endpoint (`https://mcp.atlassian.com/forge/d5449982-8f49-4701-801b-8834c0311467`), and run **Claude Code** connected over `rovo:mcp` (alongside Rovo Clearance Officer).
+  - Click **MCP** in the top bar to open **MCP Connect Console** (`admin.atlassian.com → Apps → Sites → <your-site> → Connected apps → RightsWindow → Details → Tools → Expose tools to MCP-compatible apps`), show the zero-key OAuth 2.1 endpoint (`https://mcp.atlassian.com/forge/d5449982-8f49-4701-801b-8834c0311467`), and run **Claude Code** connected over `rovo:mcp` (alongside **RightsWindow Campaign Advisor**).
   - Feed the incoming 3-paragraph Nordlicht agency amendment email on `MKT-104`: watch the agent extract 3 structured 4D clauses, call `audit-rights-rider` and `compute-min-cost-swap`, and call `stage-clearance-remediation` to place a pinned-revision human-reviewable draft into Studio.
 - **`3:45 - 4:15` | Human Sign-Off, SHA-256 Time-Travel Replay & `<4s` Clean Reset:**
   - Approve the staged MCP draft in `Ledger & Assets`, scrub the **Bottom Time Rail (`#1..#4 <- LIVE NOW`)** to verify historical SHA-256 chain integrity, preview Jira Automation `{{getRightswindowClearance.*}}` smart values, and show `<4s` clean demo reset.

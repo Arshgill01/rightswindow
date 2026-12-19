@@ -355,7 +355,7 @@ export function CommandModalView({
               </label>
               <textarea
                 id="rw-cmd-rider-text"
-                className="rw-textarea"
+                className="rw-textarea rw-textarea-tall"
                 value={riderText}
                 onChange={(e) => setRiderText(e.target.value)}
               />

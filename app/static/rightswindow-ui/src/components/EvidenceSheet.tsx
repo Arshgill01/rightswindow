@@ -40,6 +40,7 @@ export interface EvidenceSheetProps {
   swapPlan: MinCostSwapPlan | null;
   busyAction: string | null;
   isReplayMode: boolean;
+  riderPreviewNote?: string | null;
   onComputeSwap: () => void;
   onApplySwap: (plan: MinCostSwapPlan) => void;
   onRecordRelease: (assetId: string, releaseRef: string, signerName: string) => void;
@@ -56,6 +57,7 @@ export function EvidenceSheet({
   swapPlan,
   busyAction,
   isReplayMode,
+  riderPreviewNote,
   onComputeSwap,
   onApplySwap,
   onRecordRelease,
@@ -64,6 +66,10 @@ export function EvidenceSheet({
   const [certProof, setCertProof] = useState<BrowserCertificateProof | null>(null);
   const [showCertPayload, setShowCertPayload] = useState(false);
   const [downloadedPacket, setDownloadedPacket] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDownloadedPacket(null);
+  }, [snapshot.campaignId, snapshot.revision, launch.id, slipDays]);
 
   useEffect(() => {
     let active = true;
@@ -122,14 +128,61 @@ export function EvidenceSheet({
         {
           path: slipDelta.primaryWitnessPath,
           reason: `Slipped schedule (${formatShortDate(effStartIso)} – ${formatShortDate(effEndIso)}) exceeds ${slipDelta.blockingAssetIds.join(', ')} license expiration (${formatShortDate(evaluation.earliestExpiryIso)}).`,
+          channelsLabel: launch.channels.map(formatChannelLabel).join(' · '),
         },
       ];
     }
-    return evaluation.violations.map((v) => ({
-      path: v.witness.formattedPath,
-      reason: v.reason,
-    }));
-  }, [slipDelta, effStartIso, effEndIso, evaluation]);
+    const grouped = new Map<
+      string,
+      {
+        path: string;
+        baseReason: string;
+        firstRawTerritory: string;
+        firstRawChannel: string;
+        territories: Set<string>;
+        channels: Set<string>;
+      }
+    >();
+    for (const v of evaluation.violations) {
+      const key = `${v.witness.formattedPath}::${v.kind}::${v.competitorCategory ?? ''}::${v.competitorName ?? ''}::${v.grantValidUntilIso ?? ''}`;
+      const chLabel = formatChannelLabel(v.channel);
+      const terrLabel = formatTerritoryShort(v.territory);
+      const existing = grouped.get(key);
+      if (existing) {
+        existing.channels.add(chLabel);
+        existing.territories.add(terrLabel);
+      } else {
+        grouped.set(key, {
+          path: v.witness.formattedPath,
+          baseReason: v.reason,
+          firstRawTerritory: v.territory,
+          firstRawChannel: v.channel,
+          territories: new Set([terrLabel]),
+          channels: new Set([chLabel]),
+        });
+      }
+    }
+    return Array.from(grouped.values()).map((g) => {
+      const channelsLabel = Array.from(g.channels).join(' · ');
+      const territoriesLabel = Array.from(g.territories).join(', ');
+      const multiSlice = g.channels.size > 1 || g.territories.size > 1;
+      const slashToken = `${g.firstRawTerritory}/${g.firstRawChannel}`;
+      const spaceToken = `${g.firstRawTerritory} ${g.firstRawChannel}`;
+      let reason = g.baseReason;
+      if (multiSlice) {
+        if (reason.includes(slashToken)) {
+          reason = reason.replace(slashToken, `${territoriesLabel} (${channelsLabel})`);
+        } else if (reason.includes(spaceToken)) {
+          reason = reason.replace(spaceToken, `${territoriesLabel} (${channelsLabel})`);
+        }
+      }
+      return {
+        path: g.path,
+        reason,
+        channelsLabel,
+      };
+    });
+  }, [slipDelta, effStartIso, effEndIso, evaluation, launch.channels]);
 
   const handleDownloadPacket = () => {
     const res = triggerClearancePacketDownload({
@@ -187,6 +240,16 @@ export function EvidenceSheet({
             {effectiveCleared ? 'TRANSITION ALLOWED' : 'TRANSITION BLOCKED'}
           </span>
         </div>
+
+        {riderPreviewNote && (
+          <div className="rw-cert-box" data-testid="evidence-rider-baseline-note">
+            <div className="rw-row-between">
+              <strong>Recorded Baseline (Pre-Rider)</strong>
+              <span className="rw-badge rw-badge-expiring">Draft Unapplied</span>
+            </div>
+            <div className="rw-secondary">{riderPreviewNote}</div>
+          </div>
+        )}
       </div>
 
       {/* 2. Plain-English 4D Clearance Checklist */}
@@ -250,9 +313,14 @@ export function EvidenceSheet({
           <span className="rw-kicker">Blocking Witness Path</span>
           {witnessPaths.slice(0, 3).map((w, idx) => (
             <div key={`${w.path}-${idx}`} className="rw-witness-box" data-testid="evidence-witness-box">
-              <div className="rw-row-wrap">
-                <IconTripwire size={14} />
-                <span className="rw-witness-path">{w.path}</span>
+              <div className="rw-row-between">
+                <div className="rw-row-wrap">
+                  <IconTripwire size={14} />
+                  <span className="rw-witness-path">{w.path}</span>
+                </div>
+                {w.channelsLabel && (
+                  <span className="rw-badge rw-badge-blocked">{w.channelsLabel}</span>
+                )}
               </div>
               <div>{w.reason}</div>
             </div>
@@ -291,13 +359,21 @@ export function EvidenceSheet({
           <span className="rw-kicker">Min-Cost Swap vs Territory Carve-Out</span>
           <button
             type="button"
-            className="rw-btn rw-btn-xs rw-btn-primary"
+            className={`rw-btn rw-btn-xs${
+              activeSwapPlan && activeSwapPlan.initialBlockedLaunchIds.length > 0
+                ? ''
+                : ' rw-btn-primary'
+            }`}
             disabled={Boolean(busyAction)}
             data-testid="evidence-compute-swap-btn"
             onClick={onComputeSwap}
           >
             <IconSwap size={13} />
-            <span>Compute Min-Cost Swap</span>
+            <span>
+              {activeSwapPlan && activeSwapPlan.initialBlockedLaunchIds.length > 0
+                ? 'Recompute'
+                : 'Compute Min-Cost Swap'}
+            </span>
           </button>
         </div>
 
@@ -453,8 +529,15 @@ export function EvidenceSheet({
             <span>Export Printable Clearance Packet (HTML)</span>
           </button>
           {downloadedPacket && (
-            <div className="rw-badge rw-badge-cleared" data-testid="packet-export-receipt">
-              Exported {downloadedPacket}
+            <div
+              className="rw-export-receipt"
+              role="status"
+              data-testid="packet-export-receipt"
+            >
+              <IconShieldCheck size={14} />
+              <span>
+                Exported <code className="rw-mono">{downloadedPacket}</code>
+              </span>
             </div>
           )}
         </div>
