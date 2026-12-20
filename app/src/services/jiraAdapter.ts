@@ -1,4 +1,5 @@
-import api, { type APIResponse, type RequestInit, type Route, route } from '@forge/api';
+import { randomUUID } from 'node:crypto';
+import api, { getAppContext, type APIResponse, type RequestInit, type Route, route } from '@forge/api';
 import type {
   CampaignClearanceSummary,
   CampaignLaunch,
@@ -789,11 +790,75 @@ export class JiraAdapter {
 
   // ---- 1-Click Auto-Wire rw-clearance-gate Workflow Validator -------------
 
-  async autoWireWorkflowGate(projectKey: string): Promise<WorkflowGateWiringStatus> {
+  private resolveDefaultGateExtensionAri(): string {
+    let appId = 'd5449982-8f49-4701-801b-8834c0311467';
+    let envId: string | undefined;
+    try {
+      const ctx = getAppContext();
+      const appStr = ctx?.appAri?.toString?.() ?? '';
+      const appMatch = appStr.match(/\/([^/]+)$/);
+      if (appMatch?.[1]) appId = appMatch[1];
+      const envStr = ctx?.environmentAri?.toString?.() ?? '';
+      const envMatch = envStr.match(/\/([^/]+)$/);
+      if (envMatch?.[1]) envId = envMatch[1];
+    } catch {
+      // Non-Forge test runtime: fall back to manifest app UUID.
+    }
+    return envId
+      ? `ari:cloud:ecosystem::extension/${appId}/${envId}/static/${WORKFLOW_VALIDATOR_KEY}`
+      : `ari:cloud:ecosystem::extension/${appId}/static/${WORKFLOW_VALIDATOR_KEY}`;
+  }
+
+  private extractGateExtensionAriFromCapabilities(payload: unknown): string | undefined {
+    if (!payload || typeof payload !== 'object') return undefined;
+    const candidates: Array<Record<string, unknown>> = [];
+    const visit = (node: unknown, depth = 0) => {
+      if (depth > 5 || node == null) return;
+      if (Array.isArray(node)) {
+        for (const item of node) visit(item, depth + 1);
+        return;
+      }
+      if (typeof node === 'object') {
+        const rec = node as Record<string, unknown>;
+        if (typeof rec.ruleKey === 'string' || typeof rec.id === 'string') {
+          candidates.push(rec);
+        }
+        for (const val of Object.values(rec)) {
+          if (val && typeof val === 'object') visit(val, depth + 1);
+        }
+      }
+    };
+    visit(payload);
+    for (const item of candidates) {
+      const id = typeof item.id === 'string' ? item.id : '';
+      const ruleKey = typeof item.ruleKey === 'string' ? item.ruleKey : '';
+      const name = typeof item.name === 'string' ? item.name : '';
+      const params =
+        item.parameters && typeof item.parameters === 'object' && !Array.isArray(item.parameters)
+          ? (item.parameters as Record<string, unknown>)
+          : undefined;
+      const paramKey = typeof params?.key === 'string' ? params.key : '';
+      if (
+        id.includes(WORKFLOW_VALIDATOR_KEY) ||
+        paramKey.includes(WORKFLOW_VALIDATOR_KEY) ||
+        ruleKey.includes(WORKFLOW_VALIDATOR_KEY) ||
+        name.toLowerCase().includes('rightswindow campaign clearance gate')
+      ) {
+        if (paramKey.includes(WORKFLOW_VALIDATOR_KEY)) return paramKey;
+        if (id.includes(WORKFLOW_VALIDATOR_KEY)) return id;
+      }
+    }
+    return undefined;
+  }
+
+  async autoWireWorkflowGate(
+    projectKey: string,
+    issueTypeId?: string,
+  ): Promise<WorkflowGateWiringStatus> {
     const checkedAtIso = new Date().toISOString();
 
     try {
-      // 1. Inspect project metadata to check classic vs team-managed + projectId
+      // 1. Inspect project metadata to resolve numeric projectId (supports both classic & team-managed projects)
       const projRes = await this.requestUser(route`/rest/api/3/project/${projectKey}`);
       if (projRes.status === 401 || projRes.status === 403) {
         return {
@@ -820,56 +885,68 @@ export class JiraAdapter {
         };
       }
 
-      if (proj.style === 'next-gen') {
-        return {
-          mode: 'MANUAL_REQUIRED',
-          message: `Team-managed project ${projectKey}: add "RightsWindow Campaign Clearance Gate" in Project Settings -> Workflows on your Launch/Done transition. Real-time drift alarms remain active.`,
-          checkedAtIso,
-        };
+      const resolvedIssueTypeId = issueTypeId ?? (await this.resolveDefaultIssueTypeId(projectKey));
+
+      // 2. Read workflow via Jira Cloud v3 bulk workflows API.
+      // Prefer projectAndIssueTypes (works for BOTH company-managed & team-managed projects);
+      // fall back to workflowscheme/project -> workflowNames when createmeta is unavailable.
+      let workflowName = 'jira';
+      let wfReadRes: APIResponse | undefined;
+
+      if (resolvedIssueTypeId) {
+        wfReadRes = await this.requestUser(route`/rest/api/3/workflows`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({
+            projectAndIssueTypes: [{ projectId: String(proj.id), issueTypeId: String(resolvedIssueTypeId) }],
+          }),
+        });
+        if (!wfReadRes.ok && wfReadRes.status !== 401 && wfReadRes.status !== 403) {
+          wfReadRes = undefined;
+        }
       }
 
-      // 2. Look up project's workflow scheme (requires manage:jira-configuration + admin)
-      const schemeRes = await this.requestUser(
-        route`/rest/api/3/workflowscheme/project?projectId=${proj.id}`,
-      );
-      if (schemeRes.status === 401 || schemeRes.status === 403) {
-        return {
-          mode: 'FALLBACK_DRIFT_ONLY',
-          message:
-            'Non-admin user: Jira workflow scheme inspection requires Jira Admin permission. Real-time drift alarms (DRIFT_DETECTED) remain active; ask a Jira Admin to attach "RightsWindow Campaign Clearance Gate".',
-          checkedAtIso,
-        };
-      }
-      if (!schemeRes.ok) {
-        return {
-          mode: 'MANUAL_REQUIRED',
-          message: `Unable to read workflow scheme for ${projectKey} (HTTP ${schemeRes.status}). Real-time drift alarms remain active.`,
-          checkedAtIso,
-        };
-      }
-
-      const schemeBody = await safeJson<{
-        values?: Array<{
-          workflowScheme?: {
-            id?: number;
-            name?: string;
-            defaultWorkflow?: string;
-            issueTypeMappings?: Record<string, string>;
+      if (!wfReadRes) {
+        const schemeRes = await this.requestUser(
+          route`/rest/api/3/workflowscheme/project?projectId=${proj.id}`,
+        );
+        if (schemeRes.status === 401 || schemeRes.status === 403) {
+          return {
+            mode: 'FALLBACK_DRIFT_ONLY',
+            message:
+              'Non-admin user: Jira workflow scheme inspection requires Jira Admin permission. Real-time drift alarms (DRIFT_DETECTED) remain active; ask a Jira Admin to attach "RightsWindow Campaign Clearance Gate".',
+            checkedAtIso,
           };
-        }>;
-      }>(schemeRes);
+        }
+        if (!schemeRes.ok) {
+          return {
+            mode: 'MANUAL_REQUIRED',
+            message: `Unable to read workflow scheme for ${projectKey} (HTTP ${schemeRes.status}). Real-time drift alarms remain active.`,
+            checkedAtIso,
+          };
+        }
 
-      const workflowName =
-        schemeBody?.values?.[0]?.workflowScheme?.defaultWorkflow ?? 'jira';
+        const schemeBody = await safeJson<{
+          values?: Array<{
+            workflowScheme?: {
+              id?: number;
+              name?: string;
+              defaultWorkflow?: string;
+              issueTypeMappings?: Record<string, string>;
+            };
+          }>;
+        }>(schemeRes);
 
-      // 3. Read workflow definition via Jira Cloud v3 Workflows bulk read API
-      const wfReadRes = await this.requestUser(route`/rest/api/3/workflows`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({
-          workflowNames: [workflowName],
-        }),
-      });
+        workflowName = schemeBody?.values?.[0]?.workflowScheme?.defaultWorkflow ?? 'jira';
+
+        wfReadRes = await this.requestUser(route`/rest/api/3/workflows`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({
+            workflowNames: [workflowName],
+          }),
+        });
+      }
 
       if (wfReadRes.status === 401 || wfReadRes.status === 403) {
         return {
@@ -898,20 +975,36 @@ export class JiraAdapter {
           ruleKey?: string;
           parameters?: Record<string, string>;
         }>;
+        [key: string]: unknown;
       }
 
       interface WorkflowDefinition {
         id: string;
         name: string;
+        description?: string;
         isEditable?: boolean;
+        startPointLayout?: unknown;
+        loopedTransitionContainerLayout?: unknown;
         version?: { versionNumber: number; id: string };
-        statuses?: Array<{ statusReference: string; name?: string; statusCategory?: string }>;
+        statuses?: Array<{
+          statusReference: string;
+          layout?: unknown;
+          properties?: Record<string, string>;
+          name?: string;
+          statusCategory?: string;
+        }>;
         transitions?: WorkflowTransition[];
       }
 
       const wfBody = await safeJson<{
         workflows?: WorkflowDefinition[];
-        statuses?: Array<{ id: string; statusReference?: string; name?: string; statusCategory?: string }>;
+        statuses?: Array<{
+          id?: string;
+          statusReference?: string;
+          name?: string;
+          description?: string;
+          statusCategory?: string;
+        }>;
       }>(wfReadRes);
 
       const wf = wfBody?.workflows?.[0];
@@ -925,22 +1018,63 @@ export class JiraAdapter {
       }
 
       const transitions = wf.transitions ?? [];
+      const isRwGateValidator = (v: { ruleKey?: string; parameters?: Record<string, string> }) => {
+        const hay = [v.ruleKey ?? '', v.parameters?.key ?? '', v.parameters?.appKey ?? ''].join(' ');
+        return (
+          v.ruleKey === WORKFLOW_VALIDATOR_RULE_KEY ||
+          hay.includes(WORKFLOW_VALIDATOR_KEY)
+        );
+      };
 
-      // Check if rw-clearance-gate is already attached on any transition
-      const alreadyWiredTransition = transitions.find((tr) =>
-        (tr.validators ?? []).some(
-          (v) =>
-            v.ruleKey === WORKFLOW_VALIDATOR_RULE_KEY ||
-            v.ruleKey?.endsWith(`/${WORKFLOW_VALIDATOR_KEY}`) ||
-            v.ruleKey === WORKFLOW_VALIDATOR_KEY,
-        ),
+      // Pick ALL non-initial transitions entering DONE / Launch / Publish / Complete
+      const doneStatusRefs = new Set(
+        (wfBody?.statuses ?? [])
+          .filter(
+            (s) =>
+              String(s.statusCategory ?? '').toUpperCase() === 'DONE' ||
+              /\b(done|complete|live|launch|publish|approv)\b/i.test(s.name ?? ''),
+          )
+          .map((s) => s.statusReference ?? s.id)
+          .filter((x): x is string => Boolean(x)),
       );
-      if (alreadyWiredTransition) {
+      const targetTransitions = transitions.filter(
+        (tr) =>
+          String(tr.type ?? '').toUpperCase() !== 'INITIAL' &&
+          ((tr.toStatusReference && doneStatusRefs.has(tr.toStatusReference)) ||
+            /\b(launch|publish|go.?live|approve|complete|done)\b/i.test(tr.name ?? '')),
+      );
+      const fallbackTransition =
+        targetTransitions.length === 0
+          ? transitions.find((tr) => String(tr.type ?? '').toUpperCase() !== 'INITIAL')
+          : undefined;
+      const gatedTransitions = targetTransitions.length > 0
+        ? targetTransitions
+        : fallbackTransition
+          ? [fallbackTransition]
+          : [];
+
+      if (gatedTransitions.length === 0) {
+        return {
+          mode: 'MANUAL_REQUIRED',
+          workflowName: wf.name,
+          message: `No suitable Launch/Done transition found on workflow "${wf.name}". Add "RightsWindow Campaign Clearance Gate" manually; drift alarms remain active.`,
+          checkedAtIso,
+        };
+      }
+
+      const gatedIds = new Set(gatedTransitions.map((t) => t.id));
+      const transitionNames = gatedTransitions.map((t) => t.name).join(', ');
+
+      // Check if rw-clearance-gate is already active on every target transition
+      const alreadyWired = gatedTransitions.every((tr) =>
+        (tr.validators ?? []).some(isRwGateValidator),
+      );
+      if (alreadyWired) {
         return {
           mode: 'AUTO_WIRED',
           workflowName: wf.name,
-          transitionName: alreadyWiredTransition.name,
-          message: `RightsWindow Clearance Gate (rw-clearance-gate) is already active on "${wf.name}" -> "${alreadyWiredTransition.name}".`,
+          transitionName: transitionNames,
+          message: `RightsWindow Clearance Gate (rw-clearance-gate) is already active on "${wf.name}" -> "${transitionNames}".`,
           checkedAtIso,
         };
       }
@@ -955,52 +1089,73 @@ export class JiraAdapter {
         };
       }
 
-      // Pick the launch/done transition (prefer Launch/Publish/Approve/Done)
-      const doneStatusRefs = new Set(
-        (wfBody?.statuses ?? [])
-          .filter((s) => s.statusCategory === 'DONE' || /done|live|launch|publish|approv/i.test(s.name ?? ''))
-          .map((s) => s.statusReference ?? s.id),
-      );
-      const targetTransition =
-        transitions.find((tr) => /launch|publish|go.?live|approve/i.test(tr.name)) ??
-        transitions.find((tr) => /^done$/i.test(tr.name)) ??
-        transitions.find((tr) => tr.toStatusReference && doneStatusRefs.has(tr.toStatusReference)) ??
-        transitions.find((tr) => tr.type !== 'INITIAL');
-
-      if (!targetTransition) {
-        return {
-          mode: 'MANUAL_REQUIRED',
-          workflowName: wf.name,
-          message: `No suitable Launch/Done transition found on workflow "${wf.name}". Add "RightsWindow Campaign Clearance Gate" manually; drift alarms remain active.`,
-          checkedAtIso,
-        };
+      // 3. Discover live Forge extension ARI via /rest/api/3/workflows/capabilities (fallback to getAppContext ARI)
+      let extensionAri = this.resolveDefaultGateExtensionAri();
+      try {
+        const capUrl = resolvedIssueTypeId
+          ? route`/rest/api/3/workflows/capabilities?projectId=${String(proj.id)}&issueTypeId=${String(resolvedIssueTypeId)}`
+          : route`/rest/api/3/workflows/capabilities?workflowId=${wf.id}`;
+        const capRes = await this.requestUser(capUrl);
+        if (capRes.ok) {
+          const capJson = await safeJson<unknown>(capRes);
+          const discovered = this.extractGateExtensionAriFromCapabilities(capJson);
+          if (discovered) extensionAri = discovered;
+        }
+      } catch (capErr) {
+        if (isNeedsAuthenticationError(capErr)) throw capErr;
       }
 
-      // 4. Attach rw-clearance-gate validator via Jira Cloud v3 workflow update API
+      // 4. Attach exact Jira Cloud v3 forge:expression-validator rule
       const updatedTransitions = transitions.map((tr) => {
-        if (tr.id !== targetTransition.id) return tr;
+        if (!gatedIds.has(tr.id)) return tr;
+        if ((tr.validators ?? []).some(isRwGateValidator)) return tr;
         return {
           ...tr,
           validators: [
             ...(tr.validators ?? []),
             {
-              ruleKey: WORKFLOW_VALIDATOR_RULE_KEY,
-              parameters: {},
+              ruleKey: 'forge:expression-validator',
+              parameters: {
+                key: extensionAri,
+                config: '{}',
+                id: randomUUID(),
+                disabled: 'false',
+                tag: '',
+              },
             },
           ],
         };
       });
 
+      // Strip read-only fields (scope, name, isEditable, deprecated) rejected by /rest/api/3/workflows/update
+      const cleanStatuses = (wfBody?.statuses ?? []).map((s) => ({
+        ...(s.id ? { id: s.id } : {}),
+        name: s.name ?? '',
+        description: typeof s.description === 'string' ? s.description : '',
+        statusCategory: s.statusCategory ?? 'TODO',
+        statusReference: s.statusReference ?? s.id ?? '',
+      }));
+      const cleanWorkflowStatuses = (wf.statuses ?? []).map((s) => ({
+        statusReference: s.statusReference,
+        ...(s.layout ? { layout: s.layout } : {}),
+        ...(s.properties ? { properties: s.properties } : {}),
+      }));
+
       const updateRes = await this.requestUser(route`/rest/api/3/workflows/update`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
-          statuses: wfBody?.statuses ?? [],
+          statuses: cleanStatuses,
           workflows: [
             {
               id: wf.id,
               version: wf.version,
-              statuses: wf.statuses ?? [],
+              ...(typeof wf.description === 'string' ? { description: wf.description } : {}),
+              ...(wf.startPointLayout ? { startPointLayout: wf.startPointLayout } : {}),
+              ...(wf.loopedTransitionContainerLayout
+                ? { loopedTransitionContainerLayout: wf.loopedTransitionContainerLayout }
+                : {}),
+              statuses: cleanWorkflowStatuses,
               transitions: updatedTransitions,
             },
           ],
@@ -1011,7 +1166,7 @@ export class JiraAdapter {
         return {
           mode: 'FALLBACK_DRIFT_ONLY',
           workflowName: wf.name,
-          transitionName: targetTransition.name,
+          transitionName: transitionNames,
           message:
             'Non-admin user: Jira blocked workflow update (HTTP 403). Real-time drift alarms (DRIFT_DETECTED) remain active.',
           checkedAtIso,
@@ -1019,11 +1174,12 @@ export class JiraAdapter {
       }
 
       if (!updateRes.ok) {
+        const errSnippet = (await updateRes.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 160);
         return {
           mode: 'MANUAL_REQUIRED',
           workflowName: wf.name,
-          transitionName: targetTransition.name,
-          message: `Jira rejected automated validator attachment on "${wf.name}" (HTTP ${updateRes.status}). Attach "RightsWindow Campaign Clearance Gate" manually; real-time drift alarms remain active.`,
+          transitionName: transitionNames,
+          message: `Jira rejected automated validator attachment on "${wf.name}" (HTTP ${updateRes.status}${errSnippet ? `: ${errSnippet}` : ''}). Attach "RightsWindow Campaign Clearance Gate" manually; real-time drift alarms remain active.`,
           checkedAtIso,
         };
       }
@@ -1031,8 +1187,8 @@ export class JiraAdapter {
       return {
         mode: 'AUTO_WIRED',
         workflowName: wf.name,
-        transitionName: targetTransition.name,
-        message: `Auto-wired RightsWindow Clearance Gate (rw-clearance-gate) onto "${wf.name}" -> "${targetTransition.name}".`,
+        transitionName: transitionNames,
+        message: `Auto-wired RightsWindow Clearance Gate (rw-clearance-gate) onto "${wf.name}" -> "${transitionNames}".`,
         checkedAtIso,
       };
     } catch (err) {

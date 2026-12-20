@@ -483,7 +483,9 @@ export function RightsStudio({
     setMoreOpen(false);
     setBusyAction('reset-demo');
     try {
-      await callResolver('resetDemoSite', { campaignId: liveView.snapshot.campaignId });
+      const resetRes = await callResolver('resetDemoSite', {
+        campaignId: liveView.snapshot.campaignId,
+      });
       setSlipDays(0);
       setSlipResult(null);
       setSwapPlan(null);
@@ -492,7 +494,11 @@ export function RightsStudio({
       setReplayView(null);
       setActiveBeat(null);
       await onRefreshBootstrap();
-      setStatusMessage('Demo campaign reset to clean baseline snapshot.');
+      const deletedCount = resetRes?.deletedIssueKeys?.length ?? 0;
+      const deletedPreview = deletedCount
+        ? `Deleted ${deletedCount} example issue(s): ${resetRes.deletedIssueKeys.join(', ')}.`
+        : 'Demo campaign reset to clean baseline snapshot.';
+      setStatusMessage(deletedPreview);
     } finally {
       setBusyAction(null);
     }
@@ -565,8 +571,8 @@ export function RightsStudio({
   };
 
   const handleAskRovo = async () => {
-    const code =
-      activeView?.snapshot.launches.find((l) => l.id === selectedLaunchId)?.launchCode ?? 'MKT-104';
+    const sel = activeView?.snapshot.launches.find((l) => l.id === selectedLaunchId);
+    const code = sel?.jiraIssueKey || sel?.launchCode || 'MKT-104';
     const prompt = `Simulate slipping ${code} by +6 days, audit its agency amendment rider, and compute the exact minimum-cost pre-cleared replacement asset swap.`;
     const outcome = await launchRovoOfficer(prompt);
     if (outcome === 'fallback_drawer') {
@@ -836,8 +842,25 @@ export function RightsStudio({
             <span>
               <strong>{snapshot.name}</strong> ({formatUsd(clearanceSummary.totalMediaBudgetUsd)} ·{' '}
               {snapshot.launches.length} regional Jira tickets) — EMEA Paid Social shares{' '}
-              <code>AUD-12</code> (expires Jan 14); APAC <code>MKT-102</code> is held fail-closed on
-              unsigned <code>VO-04</code> &amp; Automotive exclusivity.
+              <code>AUD-12</code> (expires Jan 14); APAC{' '}
+              <code>
+                {(() => {
+                  const apac = pickApacLaunch(snapshot.launches);
+                  return apac?.jiraIssueKey || apac?.launchCode || 'MKT-102';
+                })()}
+              </code>{' '}
+              is held fail-closed on unsigned <code>VO-04</code> &amp; Automotive exclusivity.
+              {snapshot.workflowGateWiring?.mode ? (
+                <>
+                  {' '}
+                  ·{' '}
+                  <strong>
+                    {snapshot.workflowGateWiring.mode === 'AUTO_WIRED'
+                      ? `Gate active (${snapshot.workflowGateWiring.transitionName || 'Launch/Done'})`
+                      : 'Drift-alarm fallback'}
+                  </strong>
+                </>
+              ) : null}
             </span>
           </div>
           <button

@@ -89,7 +89,7 @@ export class MockJiraTransport implements JiraTransport {
   failBulkCreate = false;
   simulateJql400OnForbidden = false;
   needsAuth = false;
-  attachedValidators: Array<{ workflowName: string; transitionName: string; ruleKey: string }> = [];
+  attachedValidators: Array<{ workflowName: string; transitionName: string; ruleKey: string; parameters?: Record<string, string> }> = [];
   calls: RecordedJiraCall[] = [];
 
   private nextIssueNumByProject = new Map<string, number>();
@@ -244,21 +244,24 @@ export class MockJiraTransport implements JiraTransport {
       });
     }
 
-    // 7. /rest/api/3/workflows (read)
+    // 7. /rest/api/3/workflows (read — supports both projectAndIssueTypes & workflowNames)
     if (pathOnly === '/rest/api/3/workflows' && method === 'POST') {
       if (!this.isJiraAdmin) {
         return makeResponse(403, { errorMessages: ['Admin permission required'] });
       }
+      const pairs = (parsedBody?.projectAndIssueTypes as Array<{ projectId?: string; issueTypeId?: string }>) ?? [];
       const names = (parsedBody?.workflowNames as string[]) ?? [];
-      const wfName = names[0] ?? 'jira';
-      const proj = Array.from(this.projects.values()).find((p) => p.workflowName === wfName);
+      const proj = pairs[0]?.projectId
+        ? Array.from(this.projects.values()).find((p) => p.id === pairs[0].projectId)
+        : Array.from(this.projects.values()).find((p) => p.workflowName === names[0]);
+      const wfName = proj?.workflowName ?? names[0] ?? 'jira';
       const alreadyWired =
         proj?.workflowAlreadyWired === true ||
         this.attachedValidators.some((v) => v.workflowName === wfName);
       return makeResponse(200, {
         statuses: [
-          { id: 'st-1', statusReference: 'ref-review', name: 'In Review', statusCategory: 'IN_PROGRESS' },
-          { id: 'st-2', statusReference: 'ref-launch', name: 'Live / Launched', statusCategory: 'DONE' },
+          { id: 'st-1', statusReference: 'ref-review', name: 'In Review', statusCategory: 'IN_PROGRESS', scope: { type: 'GLOBAL' } },
+          { id: 'st-2', statusReference: 'ref-launch', name: 'Live / Launched', statusCategory: 'DONE', scope: { type: 'GLOBAL' } },
         ],
         workflows: [
           {
@@ -267,8 +270,8 @@ export class MockJiraTransport implements JiraTransport {
             isEditable: proj?.workflowEditable ?? wfName !== 'jira',
             version: { versionNumber: 1, id: 'v1' },
             statuses: [
-              { statusReference: 'ref-review', name: 'In Review', statusCategory: 'IN_PROGRESS' },
-              { statusReference: 'ref-launch', name: 'Live / Launched', statusCategory: 'DONE' },
+              { statusReference: 'ref-review', deprecated: false, name: 'In Review', statusCategory: 'IN_PROGRESS' },
+              { statusReference: 'ref-launch', deprecated: false, name: 'Live / Launched', statusCategory: 'DONE' },
             ],
             transitions: [
               {
@@ -279,14 +282,33 @@ export class MockJiraTransport implements JiraTransport {
                 validators: alreadyWired
                   ? [
                       {
-                        ruleKey:
-                          'ari:cloud:ecosystem::app/d5449982-8f49-4701-801b-8834c0311467/rw-clearance-gate',
-                        parameters: {},
+                        ruleKey: 'forge:expression-validator',
+                        parameters: {
+                          key: 'ari:cloud:ecosystem::extension/d5449982-8f49-4701-801b-8834c0311467/dev/static/rw-clearance-gate',
+                          config: '{}',
+                          id: 'existing-val-1',
+                          disabled: 'false',
+                          tag: '',
+                        },
                       },
                     ]
                   : [],
               },
             ],
+          },
+        ],
+      });
+    }
+
+    // 7b. /rest/api/3/workflows/capabilities
+    if (pathOnly === '/rest/api/3/workflows/capabilities' && method === 'GET') {
+      return makeResponse(200, {
+        forgeRules: [
+          {
+            id: 'ari:cloud:ecosystem::extension/d5449982-8f49-4701-801b-8834c0311467/dev-env/static/rw-clearance-gate',
+            name: 'RightsWindow Campaign Clearance Gate',
+            ruleKey: 'forge:expression-validator',
+            ruleType: 'Validator',
           },
         ],
       });
@@ -299,7 +321,10 @@ export class MockJiraTransport implements JiraTransport {
       }
       const wfs = (parsedBody?.workflows as Array<{
         id: string;
-        transitions?: Array<{ name: string; validators?: Array<{ ruleKey: string }> }>;
+        transitions?: Array<{
+          name: string;
+          validators?: Array<{ ruleKey: string; parameters?: Record<string, string> }>;
+        }>;
       }>) ?? [];
       for (const wf of wfs) {
         const wfName = wf.id.replace(/^wf-/, '');
@@ -309,6 +334,7 @@ export class MockJiraTransport implements JiraTransport {
               workflowName: wfName,
               transitionName: tr.name,
               ruleKey: v.ruleKey,
+              parameters: v.parameters,
             });
           }
         }

@@ -1263,7 +1263,7 @@ export class RightsCommandService {
             message: 'Workflow gate auto-wiring skipped by request; real-time drift alarms remain active.',
             checkedAtIso: new Date().toISOString(),
           })
-        : this.jira.autoWireWorkflowGate(projectKey),
+        : this.jira.autoWireWorkflowGate(projectKey, req.issueTypeId),
     ]);
 
     // Apply created Jira issue bindings across all 4 genesis frames & re-chain SHA-256 ledger

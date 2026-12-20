@@ -506,12 +506,16 @@ test('JiraAdapter auto-wires rw-clearance-gate for admins and gracefully falls b
   const transport = new MockJiraTransport();
   const jira = new JiraAdapter(transport);
 
-  // Admin on classic editable workflow -> AUTO_WIRED
+  // Admin on classic editable workflow -> AUTO_WIRED with exact Jira v3 forge:expression-validator schema
   const wired = await jira.autoWireWorkflowGate('MKT');
   assert.equal(wired.mode, 'AUTO_WIRED');
   assert.equal(wired.transitionName, 'Approve Launch');
   assert.equal(transport.attachedValidators.length, 1);
-  assert.equal(transport.attachedValidators[0].ruleKey, WORKFLOW_VALIDATOR_RULE_KEY);
+  assert.equal(transport.attachedValidators[0].ruleKey, 'forge:expression-validator');
+  assert.ok(transport.attachedValidators[0].parameters?.key?.includes('rw-clearance-gate'));
+  assert.equal(transport.attachedValidators[0].parameters?.config, '{}');
+  assert.equal(transport.attachedValidators[0].parameters?.disabled, 'false');
+  assert.equal(transport.attachedValidators[0].parameters?.tag, '');
 
   // Re-running is idempotent and sees validator already attached
   const secondRun = await jira.autoWireWorkflowGate('MKT');
@@ -524,7 +528,7 @@ test('JiraAdapter auto-wires rw-clearance-gate for admins and gracefully falls b
   assert.equal(nonAdmin.mode, 'FALLBACK_DRIFT_ONLY');
   assert.match(nonAdmin.message, /drift alarms/i);
 
-  // Team-managed project -> graceful MANUAL_REQUIRED
+  // Editable Team-managed project -> AUTO_WIRED via projectAndIssueTypes (modern Jira Cloud v3!)
   transport.isJiraAdmin = true;
   transport.addProject({
     id: '10002',
@@ -533,9 +537,11 @@ test('JiraAdapter auto-wires rw-clearance-gate for admins and gracefully falls b
     style: 'next-gen',
     projectTypeKey: 'business',
     issueTypes: [{ id: '10200', name: 'Task' }],
+    workflowName: 'TMP Team Workflow',
+    workflowEditable: true,
   });
   const teamManaged = await jira.autoWireWorkflowGate('TMP');
-  assert.equal(teamManaged.mode, 'MANUAL_REQUIRED');
+  assert.equal(teamManaged.mode, 'AUTO_WIRED');
 
   // Read-only system workflow 'jira' -> graceful MANUAL_REQUIRED
   transport.addProject({

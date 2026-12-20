@@ -280,6 +280,14 @@ function App() {
           mcpEndpointUrl={bootstrap.mcpEndpointUrl}
           appAri={bootstrap.appAri}
           activeCampaignId={bootstrap.activeCampaign?.snapshot.campaignId}
+          activeProjectKey={bootstrap.activeCampaign?.snapshot.projectKey}
+          defaultIssueKey={
+            bootstrap.activeCampaign?.snapshot.launches.find(
+              (l) => l.launchCode === 'MKT-104' || l.territories.includes('DACH'),
+            )?.jiraIssueKey ??
+            bootstrap.activeCampaign?.snapshot.launches[0]?.jiraIssueKey ??
+            bootstrap.activeCampaign?.snapshot.launches[0]?.launchCode
+          }
           onClose={() => setMcpModalOpen(false)}
           onDraftStaged={async () => {
             await loadBootstrap(runtime, bootstrap.activeCampaign?.snapshot.campaignId);

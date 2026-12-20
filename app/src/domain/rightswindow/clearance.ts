@@ -210,7 +210,7 @@ function buildWitnessPath(
     assetName,
     grantId: extra?.grantId,
     exclusivityId: extra?.exclusivityId,
-    formattedPath: [launch.launchCode, ...chainCodes, assetCode].join(' → '),
+    formattedPath: [launch.jiraIssueKey || launch.launchCode, ...chainCodes, assetCode].join(' → '),
   };
 }
 
@@ -378,7 +378,7 @@ function evaluateLaunchInternal(
           assetId: 'LAUNCH_WINDOW',
           assetCode: 'LAUNCH_WINDOW',
           assetName: 'Launch Date Window',
-          formattedPath: `${launch.launchCode} → LAUNCH_WINDOW`,
+          formattedPath: `${launch.jiraIssueKey || launch.launchCode} → LAUNCH_WINDOW`,
         };
         const v: RightsViolation = {
           id: makeViolationId(launch.id, 'LAUNCH_WINDOW', territory, channel, 'WINDOW_EXPIRED'),

@@ -374,10 +374,11 @@ export function simulateDateSlip(
       : undefined;
 
   const sign = input.slipDays >= 0 ? '+' : '';
+  const anchorDisplayKey = anchor.jiraIssueKey || anchor.launchCode;
   const summary =
     newlyBlockedLaunchIds.length === 0
-      ? `Slipping ${anchor.launchCode} by ${sign}${input.slipDays}d affects ${slipped.affectedLaunchIds.length} launch(es) with 0 newly triggered rights tripwires.`
-      : `Slipping ${anchor.launchCode} by ${sign}${input.slipDays}d cascades across ${slipped.affectedLaunchIds.length} launch(es), snapping ${tripwireAssets.map((t) => `${t.assetCode}${t.expiryIso ? ` (exp ${t.expiryIso})` : ''}`).join(', ')} and newly exposing $${newlyExposedMediaUsd.toLocaleString('en-US')} across ${newlyBlockedLaunchIds.length} launch(es).`;
+      ? `Slipping ${anchorDisplayKey} by ${sign}${input.slipDays}d affects ${slipped.affectedLaunchIds.length} launch(es) with 0 newly triggered rights tripwires.`
+      : `Slipping ${anchorDisplayKey} by ${sign}${input.slipDays}d cascades across ${slipped.affectedLaunchIds.length} launch(es), snapping ${tripwireAssets.map((t) => `${t.assetCode}${t.expiryIso ? ` (exp ${t.expiryIso})` : ''}`).join(', ')} and newly exposing $${newlyExposedMediaUsd.toLocaleString('en-US')} across ${newlyBlockedLaunchIds.length} launch(es).`;
 
   return {
     campaignId: snapshot.campaignId,

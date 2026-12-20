@@ -54,6 +54,8 @@ export interface McpConnectModalProps {
   mcpEndpointUrl?: string;
   appAri?: string;
   activeCampaignId?: string;
+  activeProjectKey?: string;
+  defaultIssueKey?: string;
   onClose: () => void;
   onDraftStaged?: () => Promise<void>;
 }
@@ -62,16 +64,33 @@ export function McpConnectModal({
   mcpEndpointUrl = DEFAULT_MCP_URL,
   appAri = 'ari:cloud:ecosystem::app/d5449982-8f49-4701-801b-8834c0311467',
   activeCampaignId,
+  activeProjectKey,
+  defaultIssueKey,
   onClose,
   onDraftStaged,
 }: McpConnectModalProps) {
+  const buildInputsForTool = (tool: McpToolKey): Record<string, unknown> => {
+    const projectKey = activeProjectKey || 'MKT';
+    const issueKey = defaultIssueKey || 'MKT-104';
+    const base: Record<string, unknown> = { ...DEFAULT_TOOL_INPUTS[tool] };
+    if (activeCampaignId && tool !== 'list-campaigns') {
+      base.campaignId = activeCampaignId;
+    }
+    if ('projectKey' in base) base.projectKey = projectKey;
+    if ('issueKeyOrLaunchId' in base) base.issueKeyOrLaunchId = issueKey;
+    if ('slipLaunchKeyOrId' in base) base.slipLaunchKeyOrId = issueKey;
+    if ('launchKeyOrId' in base) base.launchKeyOrId = issueKey;
+    if ('issueKey' in base) base.issueKey = issueKey;
+    return base;
+  };
+
   const [clientTab, setClientTab] = useState<ClientTab>('claude');
   const [consentStatus, setConsentStatus] = useState<PrimeUserConsentResponse | null>(null);
   const [consentBusy, setConsentBusy] = useState(false);
 
   const [selectedTool, setSelectedTool] = useState<McpToolKey>('simulate-date-slip');
   const [payloadText, setPayloadText] = useState<string>(() =>
-    JSON.stringify(DEFAULT_TOOL_INPUTS['simulate-date-slip'], null, 2),
+    JSON.stringify(buildInputsForTool('simulate-date-slip'), null, 2),
   );
   const [testResult, setTestResult] = useState<McpToolTestResult | null>(null);
   const [testBusy, setTestBusy] = useState(false);
@@ -110,11 +129,7 @@ export function McpConnectModal({
 
   const handleSelectTool = (nextTool: McpToolKey) => {
     setSelectedTool(nextTool);
-    const base = {
-      ...(activeCampaignId ? { campaignId: activeCampaignId } : {}),
-      ...DEFAULT_TOOL_INPUTS[nextTool],
-    };
-    setPayloadText(JSON.stringify(base, null, 2));
+    setPayloadText(JSON.stringify(buildInputsForTool(nextTool), null, 2));
     setTestError(null);
   };
 
